@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WinMTR-Go</title>
+<style>
+:root{
+  --bg:#f3f5fa; --panel:rgba(255,255,255,.78); --line:rgba(15,23,42,.08);
+  --text:#1e2635; --dim:#68738a; --accent:#3b82f6; --ok:#0d9e5f; --warn:#c07c08; --bad:#d43a5e;
+  --mono:'Cascadia Mono',Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif;
+ background:radial-gradient(900px 500px at 85% -10%,rgba(59,130,246,.10),transparent 60%),
+ radial-gradient(700px 400px at -10% 110%,rgba(13,158,95,.08),transparent 60%),var(--bg);
+ color:var(--text);min-height:100vh;padding:14px}
+.wrap{max-width:100%;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+header{display:flex;align-items:center;justify-content:space-between}
+h1{font-size:17px;font-weight:600;letter-spacing:.2px}
+h1 span{color:var(--accent)}
+.pill{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--dim);
+ background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:5px 12px;
+ box-shadow:0 1px 3px rgba(15,23,42,.05)}
+.dot{width:8px;height:8px;border-radius:50%;background:#b3bacc}
+.dot.on{background:var(--ok);box-shadow:0 0 0 4px rgba(13,158,95,.14);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(13,158,95,.05)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+ backdrop-filter:blur(8px);box-shadow:0 2px 10px rgba(15,23,42,.05)}
+.controls{display:flex;gap:8px;padding:10px 12px;align-items:center}
+input{flex:1;min-width:120px;background:#fff;border:1px solid #d7dce6;border-radius:8px;
+ color:var(--text);padding:8px 12px;font-size:13.5px;outline:none;transition:border .15s}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.12)}
+button{cursor:pointer;border:1px solid #d7dce6;background:#fff;color:var(--text);
+ border-radius:8px;padding:8px 14px;font-size:13px;font-weight:500;transition:all .15s;white-space:nowrap}
+button:hover{border-color:#b9c2d4;transform:translateY(-1px);box-shadow:0 2px 6px rgba(15,23,42,.08)}
+button.primary{background:linear-gradient(135deg,#3b82f6,#6366f1);border-color:transparent;color:#fff}
+button.primary:hover{filter:brightness(1.08)}
+button.danger{background:linear-gradient(135deg,#e34d6f,#c2264d);border-color:transparent;color:#fff}
+button.danger:hover{filter:brightness(1.08)}
+.tablewrap{overflow:auto;max-height:calc(100vh - 196px)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{position:sticky;top:0;text-align:left;color:var(--dim);font-weight:500;font-size:11.5px;
+ padding:8px 10px;border-bottom:1px solid var(--line);background:rgba(248,250,253,.95)}
+td{padding:7px 10px;border-bottom:1px solid rgba(15,23,42,.05)}
+tr:hover td{background:rgba(59,130,246,.05)}
+.num{font-family:var(--mono);font-size:12.2px;text-align:right;color:#43506b;white-space:nowrap}
+th.num{text-align:right;font-family:'Segoe UI',sans-serif}
+.badge{display:inline-block;min-width:58px;text-align:center;border-radius:6px;padding:2px 7px;
+ font-family:var(--mono);font-size:11.5px;font-weight:600}
+.b-ok{color:var(--ok);background:rgba(13,158,95,.10)}
+.b-warn{color:var(--warn);background:rgba(192,124,8,.10)}
+.b-bad{color:var(--bad);background:rgba(212,58,94,.10)}
+.hostname b{font-weight:600}
+.hostname i{color:var(--dim);font-style:normal;font-family:var(--mono);font-size:11.5px;margin-left:5px}
+.nr{color:var(--dim);font-style:italic}
+.empty{padding:36px;text-align:center;color:var(--dim)}
+footer{color:var(--dim);font-size:11px;padding:0 4px}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#fff;
+ border:1px solid var(--line);box-shadow:0 6px 20px rgba(15,23,42,.12);
+ padding:9px 18px;border-radius:9px;font-size:13px;
+ opacity:0;transition:opacity .25s;pointer-events:none}
+.toast.show{opacity:1}
+/* —— 选项对话框 —— */
+.overlay{position:fixed;inset:0;background:rgba(30,38,53,.35);backdrop-filter:blur(2px);
+ display:none;align-items:center;justify-content:center;z-index:10}
+.overlay.show{display:flex}
+.dialog{width:400px;background:#fff;border:1px solid var(--line);border-radius:14px;
+ box-shadow:0 18px 50px rgba(15,23,42,.25);overflow:hidden}
+.dialog h2{font-size:14.5px;font-weight:600;padding:13px 18px;border-bottom:1px solid var(--line)}
+.dialog .body{padding:16px 18px;display:flex;flex-direction:column;gap:13px}
+.frow{display:flex;align-items:center;gap:10px;font-size:13px}
+.frow label{width:120px;color:var(--text)}
+.frow input[type=number]{flex:1;width:0;flex:none;padding:7px 10px;font-size:13px;
+ border:1px solid #d7dce6;border-radius:8px;outline:none;font-family:var(--mono)}
+.frow input[type=number]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.12)}
+.frow .unit{color:var(--dim);font-size:12px}
+.frow input[type=checkbox]{width:15px;height:15px;min-width:0;flex:none;accent-color:var(--accent)}
+.dialog .foot{display:flex;justify-content:flex-end;gap:9px;padding:13px 18px;
+ border-top:1px solid var(--line);background:rgba(248,250,253,.6)}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <header>
+  <h1>WinMTR<span>-Go</span> · 网络路径质量分析</h1>
+  <div class="pill"><span class="dot" id="dot"></span><span id="status">已停止</span></div>
+ </header>
+ <div class="card controls">
+  <input id="host" placeholder="域名或 IPv4 地址" spellcheck="false">
+  <button class="primary" id="btnStart">开始</button>
+  <button id="btnOptions">选项</button>
+  <button id="btnCopy">复制</button>
+  <button id="btnExport">导出</button>
+  <button id="btnReset">重置</button>
+ </div>
+ <div class="card tablewrap">
+  <table>
+   <thead><tr>
+    <th>序号</th><th>主机名</th><th class="num">丢包率</th><th class="num">发送</th><th class="num">接收</th>
+    <th class="num">最佳(ms)</th><th class="num">平均(ms)</th><th class="num">最差(ms)</th><th class="num">最近(ms)</th>
+   </tr></thead>
+   <tbody id="tbody"><tr><td colspan="9" class="empty">输入目标主机，点击「开始」进行探测</td></tr></tbody>
+  </table>
+ </div>
+ <footer id="footer">作者：abluns · v0.1.0</footer>
+</div>
+
+<div class="overlay" id="overlay">
+ <div class="dialog">
+  <h2>选项</h2>
+  <div class="body">
+   <div class="frow"><label>间隔（秒）：</label><input type="number" id="optIv" min="0.1" max="10" step="0.1"></div>
+   <div class="frow"><label>Ping大小(字节)：</label><input type="number" id="optSize" min="1" max="1024" step="1"></div>
+   <div class="frow"><label>列表中的最大主机数：</label><input type="number" id="optMax" min="1" max="128" step="1"></div>
+   <div class="frow"><label>解析名称：</label><input type="checkbox" id="optResolve"></div>
+  </div>
+  <div class="foot">
+   <button class="primary" id="btnOptOk">好</button>
+   <button id="btnOptCancel">取消</button>
+  </div>
+ </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script>
+let state={running:false},rows=[],cfg=null;
+const $=id=>document.getElementById(id);
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800)}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function lossClass(l){return l<=0?'b-ok':l<=5?'b-ok':l<=25?'b-warn':'b-bad'}
+function dispHost(r){
+ if(r.ip)return r.name?`<b>${esc(r.name)}</b><i>${esc(r.ip)}</i>`:`<b>${esc(r.ip)}</b>`;
+ if(r.err)return `<span class="nr">${esc(r.err)}</span>`;
+ return '<span class="nr">主机没有响应</span>';
+}
+function render(){
+ $('dot').classList.toggle('on',state.running);
+ $('btnStart').textContent=state.running?'停止':'开始';
+ $('btnStart').className=state.running?'danger':'primary';
+ $('status').textContent=state.running
+  ?`运行中 · ${state.target} (${state.dest}) · 已发送 ${state.probes} 个探测包`:'已停止';
+ if(cfg)$('footer').textContent=`探测间隔 ${cfg.intervalMs} ms · Ping 大小 ${cfg.size} 字节 · 作者：abluns · v0.1.0`;
+ const tb=$('tbody');
+ if(!rows.length){tb.innerHTML='<tr><td colspan="9" class="empty">输入目标主机，点击「开始」进行探测</td></tr>';return}
+ tb.innerHTML=rows.map(r=>`<tr>
+  <td class="num">${r.no}</td><td class="hostname">${dispHost(r)}</td>
+  <td class="num"><span class="badge ${lossClass(r.loss)}">${r.loss.toFixed(2)}%</span></td>
+  <td class="num">${r.sent}</td><td class="num">${r.recv}</td>
+  <td class="num">${r.best}</td><td class="num">${r.avg}</td><td class="num">${r.worst}</td><td class="num">${r.last}</td>
+ </tr>`).join('');
+}
+async function tick(){
+ try{
+  const r=await(await fetch('/api/state')).json();
+  const d=r.data||{};
+  state={running:!!d.running,target:d.target||'',dest:d.dest||'',probes:d.probes||0};
+  rows=d.rows||[];
+  render();
+ }catch(e){}
+}
+setInterval(tick,400);
+async function startStop(){
+ if(state.running){await fetch('/api/stop',{method:'POST'});return}
+ const host=$('host').value.trim();
+ if(!host){toast('请输入目标主机');return}
+ const r=await(await fetch('/api/start',{method:'POST',
+  headers:{'Content-Type':'application/json'},body:JSON.stringify({host})})).json();
+ if(r.code!==200)toast(r.message);
+}
+function buildTSV(){
+ const lines=['主机名\t丢包率\t发送\t接收\t最佳\t平均\t最差\t最近'];
+ for(const r of rows){
+  const host=r.ip?(r.name?`${r.name} (${r.ip})`:r.ip):(r.err||'主机没有响应');
+  lines.push([host,r.loss.toFixed(2)+'%',r.sent,r.recv,r.best,r.avg,r.worst,r.last].join('\t'));
+ }
+ return lines.join('\r\n');
+}
+$('btnStart').onclick=startStop;
+$('host').addEventListener('keydown',e=>{if(e.key==='Enter')startStop()});
+$('btnCopy').onclick=async()=>{
+ if(!rows.length){toast('暂无数据');return}
+ try{await navigator.clipboard.writeText(buildTSV());toast('已复制到剪贴板')}catch(e){toast('复制失败')}
+};
+$('btnExport').onclick=()=>{
+ if(!rows.length){toast('暂无数据');return}
+ const blob=new Blob([buildTSV()],{type:'text/plain'});
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(blob);
+ a.download=`mtr_${state.target||'export'}.txt`;
+ a.click();
+ URL.revokeObjectURL(a.href);
+};
+$('btnReset').onclick=async()=>{await fetch('/api/reset',{method:'POST'});toast('统计已重置')};
+
+/* —— 选项对话框 —— */
+async function loadConfig(){
+ try{
+  const r=await(await fetch('/api/config')).json();
+  if(r.code===200)cfg=r.data;
+ }catch(e){}
+}
+function openOptions(){
+ if(!cfg)return;
+ $('optIv').value=(cfg.intervalMs/1000).toFixed(1);
+ $('optSize').value=cfg.size;
+ $('optMax').value=cfg.maxRows;
+ $('optResolve').checked=!!cfg.resolve;
+ $('overlay').classList.add('show');
+}
+function closeOptions(){$('overlay').classList.remove('show')}
+$('btnOptions').onclick=openOptions;
+$('btnOptCancel').onclick=closeOptions;
+$('overlay').onclick=e=>{if(e.target===$('overlay'))closeOptions()};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeOptions()});
+$('btnOptOk').onclick=async()=>{
+ const iv=parseFloat($('optIv').value);
+ if(!(iv>=0.1&&iv<=10)){toast('间隔需在 0.1 ~ 10 秒之间');return}
+ const size=parseInt($('optSize').value,10);
+ if(!(size>=1&&size<=1024)){toast('Ping大小需在 1 ~ 1024 字节之间');return}
+ const maxRows=parseInt($('optMax').value,10);
+ if(!(maxRows>=1&&maxRows<=128)){toast('最大主机数需在 1 ~ 128 之间');return}
+ const r=await(await fetch('/api/config',{method:'POST',
+  headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({intervalMs:Math.round(iv*1000),size,maxRows,resolve:$('optResolve').checked})})).json();
+ if(r.code===200){cfg=r.data;closeOptions();toast('选项已保存');render()}
+ else toast(r.message||'保存失败');
+};
+loadConfig();
+</script>
+</body>
+</html>

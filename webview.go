@@ -1,0 +1,44 @@
+//go:build windows
+
+package main
+
+import (
+	"syscall"
+
+	webview2 "github.com/jchv/go-webview2"
+)
+
+var procGetDpiForSystem = syscall.NewLazyDLL("user32.dll").NewProc("GetDpiForSystem")
+
+// systemDPI 返回当前系统 DPI（Windows 10 1607+），获取失败时回退 96（100% 缩放）
+func systemDPI() int {
+	if dpi, _, _ := procGetDpiForSystem.Call(); dpi > 0 {
+		return int(dpi)
+	}
+	return 96
+}
+
+// openWebView 打开 WebView2 窗口；WebView2 运行时不可用时返回 false
+func openWebView(url string) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	// 进程已声明 PerMonitorV2 DPI 感知，CreateWindowEx 的宽高为物理像素，
+	// 需按 DPI 缩放初始尺寸，否则高缩放屏幕上窗口偏小；页面内容由 WebView2 自动缩放
+	scale := float64(systemDPI()) / 96.0
+	w := webview2.NewWithOptions(webview2.WebViewOptions{
+		Debug:     false,
+		AutoFocus: true,
+		WindowOptions: webview2.WindowOptions{
+			Title:  "WinMTR-Go · 网络路径质量分析",
+			Width:  uint(float64(780) * scale),
+			Height: uint(float64(560) * scale),
+			Center: true,
+		},
+	})
+	w.Navigate(url)
+	w.Run()
+	return true
+}
