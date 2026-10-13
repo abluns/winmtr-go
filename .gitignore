@@ -4,3 +4,6 @@
 # Go
 *.test
 *.out
+
+# WorkBuddy 本地工作区数据
+.workbuddy/
