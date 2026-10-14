@@ -50,7 +50,7 @@ button.danger:hover{filter:brightness(1.08)}
 .tablewrap{overflow:auto;flex:1;min-height:0}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{position:sticky;top:0;text-align:left;color:var(--dim);font-weight:500;font-size:11.5px;
- padding:8px 10px;border-bottom:1px solid var(--line);background:rgba(248,250,253,.95)}
+ padding:8px 10px;border-bottom:1px solid var(--line);background:rgba(248,250,253,.95);white-space:nowrap}
 td{padding:7px 10px;border-bottom:1px solid rgba(15,23,42,.05)}
 tr:hover td{background:rgba(59,130,246,.05)}
 .num{font-family:var(--mono);font-size:12.2px;text-align:right;color:#43506b;white-space:nowrap}
@@ -81,7 +81,7 @@ footer a:hover{text-decoration:underline}
 .dialog h2{font-size:14.5px;font-weight:600;padding:13px 18px;border-bottom:1px solid var(--line)}
 .dialog .body{padding:16px 18px;display:flex;flex-direction:column;gap:13px}
 .frow{display:flex;align-items:center;gap:10px;font-size:13px}
-.frow label{width:120px;color:var(--text)}
+.frow label{width:134px;flex:none;white-space:nowrap;color:var(--text)}
 .frow input[type=number]{flex:1;width:0;flex:none;padding:7px 10px;font-size:13px;
  border:1px solid #d7dce6;border-radius:8px;outline:none;font-family:var(--mono)}
 .frow input[type=number]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.12)}
@@ -120,7 +120,7 @@ footer a:hover{text-decoration:underline}
    <tbody id="tbody"><tr><td colspan="9" class="empty">输入目标主机，点击「开始」进行探测</td></tr></tbody>
   </table>
  </div>
- <footer id="footer">作者：<a href="https://www.aimole.cn" target="_blank" rel="noopener">abluns</a> · v0.1.1</footer>
+ <footer id="footer">作者：<a href="https://www.aimole.cn" target="_blank" rel="noopener">abluns</a> · v0.1.2</footer>
 </div>
 
 <div class="overlay" id="overlay">
@@ -162,8 +162,9 @@ $('titlebar').addEventListener('mousedown',e=>{
 });
 document.addEventListener('mousemove',e=>{
  if(!tbArmed)return;
- tbArmed=false;
- if(Math.abs(e.clientX-tbX)>3||Math.abs(e.clientY-tbY)>3)winCtl('drag');
+ // 阈值未到不清待命标记：按下瞬间的 1~2px 抖动会先产生一条小位移
+ // mousemove，若此处即清除标记，之后的拖动将全部被忽略
+ if(Math.abs(e.clientX-tbX)>3||Math.abs(e.clientY-tbY)>3){tbArmed=false;winCtl('drag')}
 });
 document.addEventListener('mouseup',()=>{tbArmed=false});
 $('titlebar').addEventListener('dblclick',e=>{
