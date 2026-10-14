@@ -14,6 +14,9 @@ import (
 //go:embed static/index.html
 var indexHTML []byte
 
+//go:embed icon.ico
+var iconIco []byte
+
 func startServer(engine *Engine) (string, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -25,6 +28,10 @@ func startServer(engine *Engine) (string, error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	})
+
+	// 应用图标：页面标题栏 LOGO 与 favicon 共用同一数据源
+	mux.HandleFunc("/favicon.ico", serveIcon)
+	mux.HandleFunc("/icon.ico", serveIcon)
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		target, dest, probes := engine.Status()
@@ -94,6 +101,12 @@ func startServer(engine *Engine) (string, error) {
 
 	go func() { _ = http.Serve(ln, mux) }()
 	return "http://" + ln.Addr().String(), nil
+}
+
+// serveIcon 输出嵌入的 icon.ico
+func serveIcon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/x-icon")
+	_, _ = w.Write(iconIco)
 }
 
 // requirePost 校验请求方法；非 POST 时写入 405 信封响应并返回 false

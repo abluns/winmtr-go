@@ -39,6 +39,8 @@ func openWebView(url string) (ok bool) {
 			Center: true,
 		},
 	})
+	// 无边框一体化：去掉系统标题栏，窗口控制交给页面自绘标题栏；须在 Navigate 前注册
+	setupFrameless(w, uintptr(w.Window()))
 	w.Navigate(url)
 	w.Run()
 	return true
