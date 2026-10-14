@@ -8,9 +8,10 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 - 30 跳并发探测，每 TTL 一个常驻 goroutine，逐跳实时统计：丢包率、发送/接收、最佳/平均/最差/最近延迟
 - 目标输入宽容：直接粘贴 `http://218.85.152.99:8080/`、`https://example.com/path`、`example.com:8005` 均可，自动提取主机名/IP，协议、端口、路径不影响解析
-- 高 DPI 适配（PerMonitorV2），窗口尺寸随系统缩放
+- 高 DPI 适配（PerMonitorV2），启动时窗口尺寸随系统 DPI 缩放
 - 运行参数可调（选项对话框，即时生效）：探测间隔 0.1~10 秒、Ping 大小 1~1024 字节、列表最大主机数、是否反向解析主机名
 - 结果一键复制（TSV，可直接粘贴进 Excel）或导出 txt
+- 统计可随时一键重置
 - 路径变化自动重置该跳统计，与 WinMTR 行为一致
 
 ## 系统要求
@@ -31,10 +32,10 @@ WinMTR-Go.exe -cli example.com
 
 ## 构建
 
-需要 Go 1.26+。`-ldflags "-H windowsgui"` 为必要参数，它将二进制设为 GUI 子系统，双击启动时不会弹出控制台窗口；省略该参数会回归黑框问题。
+需要 Go 1.26+。`-ldflags "-s -w -H windowsgui"` 为必要参数：`-H windowsgui` 将二进制设为 GUI 子系统，双击启动时不会弹出控制台窗口（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积（出错时无法用调试器定位符号，属预期取舍）。
 
 ```
-go build -ldflags "-H windowsgui" -o WinMTR-Go.exe .
+go build -ldflags "-s -w -H windowsgui" -o WinMTR-Go.exe .
 ```
 
 质量门禁：

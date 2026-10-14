@@ -38,9 +38,13 @@ func attachParentConsole() {
 }
 
 func main() {
-	if len(os.Args) >= 3 && os.Args[1] == "-cli" {
+	if len(os.Args) >= 2 && os.Args[1] == "-cli" {
 		attachParentConsole()
 		setConsoleUTF8()
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "用法: WinMTR-Go.exe -cli <目标主机>")
+			os.Exit(1)
+		}
 		if err := runCLI(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

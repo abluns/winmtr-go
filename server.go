@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 )
@@ -16,7 +17,7 @@ var indexHTML []byte
 func startServer(engine *Engine) (string, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", errors.New("本地端口监听失败: " + err.Error())
+		return "", fmt.Errorf("本地端口监听失败: %w", err)
 	}
 	mux := http.NewServeMux()
 
@@ -37,27 +38,29 @@ func startServer(engine *Engine) (string, error) {
 	})
 
 	mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !requirePost(w, r) {
 			return
 		}
 		var req struct {
 			Host string `json:"host"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Host == "" {
-			writeErr(w, "请输入目标主机")
+			writeErr(w, http.StatusBadRequest, "请输入目标主机")
 			return
 		}
 		if err := engine.Start(req.Host); err != nil {
-			writeErr(w, err.Error())
+			if errors.Is(err, errRunning) {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeOK(w)
 	})
 
 	mux.HandleFunc("/api/stop", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !requirePost(w, r) {
 			return
 		}
 		engine.Stop()
@@ -71,19 +74,18 @@ func startServer(engine *Engine) (string, error) {
 		case http.MethodPost:
 			var cfg Config
 			if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-				writeErr(w, "选项格式错误")
+				writeErr(w, http.StatusBadRequest, "选项格式错误")
 				return
 			}
 			engine.SetConfig(cfg)
 			writeJSON(w, engine.GetConfig())
 		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeErr(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 		}
 	})
 
 	mux.HandleFunc("/api/reset", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !requirePost(w, r) {
 			return
 		}
 		engine.Reset()
@@ -94,6 +96,16 @@ func startServer(engine *Engine) (string, error) {
 	return "http://" + ln.Addr().String(), nil
 }
 
+// requirePost 校验请求方法；非 POST 时写入 405 信封响应并返回 false
+func requirePost(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodPost)
+	writeErr(w, http.StatusMethodNotAllowed, "不支持的请求方法")
+	return false
+}
+
 func writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "message": "操作成功", "data": data})
@@ -101,7 +113,8 @@ func writeJSON(w http.ResponseWriter, data any) {
 
 func writeOK(w http.ResponseWriter) { writeJSON(w, nil) }
 
-func writeErr(w http.ResponseWriter, msg string) {
+func writeErr(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"code": 400, "message": msg, "data": nil})
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": msg, "data": nil})
 }

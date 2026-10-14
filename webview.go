@@ -35,6 +35,7 @@ func openWebView(url string) (ok bool) {
 			Title:  "WinMTR-Go · 网络路径质量分析",
 			Width:  uint(float64(780) * scale),
 			Height: uint(float64(560) * scale),
+			IconId: 1, // rsrc 嵌入的图标组资源 ID，窗口标题栏与任务栏共用
 			Center: true,
 		},
 	})
