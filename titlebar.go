@@ -26,6 +26,7 @@ const (
 	swpNoZOrder       = 0x0004
 	swpFrameChanged   = 0x0020
 	swShowNormal      = 1
+	spiGetWorkArea    = 0x0030     // SPI_GETWORKAREA，取屏幕工作区（扣除任务栏）
 	dwmwaCaptionColor = 35         // DWMWA_CAPTION_COLOR，Win11 起支持
 	pageBgColorref    = 0x00FAF5F3 // 页面 --bg #f3f5fa，COLORREF 布局为 0x00BBGGRR
 )
@@ -41,6 +42,8 @@ var (
 	procIsZoomed          = syscall.NewLazyDLL("user32.dll").NewProc("IsZoomed")
 	procDwmSetWindowAttr  = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
 	procShellExecuteW     = syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW")
+	procGetWindowRect     = syscall.NewLazyDLL("user32.dll").NewProc("GetWindowRect")
+	procSystemParamsInfoW = syscall.NewLazyDLL("user32.dll").NewProc("SystemParametersInfoW")
 )
 
 // verbOpen 为 ShellExecuteW 的打开动词，进程内固定复用
@@ -76,6 +79,26 @@ func frameWndProc(hwnd, msg, wp uintptr, lp unsafe.Pointer) uintptr {
 func tintFrame(hwnd uintptr) {
 	c := uintptr(pageBgColorref)
 	_, _, _ = procDwmSetWindowAttr.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&c)), 4)
+}
+
+// centerWindow 把窗口摆到所在显示器工作区的正中。
+//
+// go-webview2 的 WindowOptions.Center 用 SM_CXSCREEN / SM_CYSCREEN 计算，那是**整块
+// 屏幕**的尺寸、含任务栏占掉的那条：1920×1080 的屏幕上工作区只有 1920×1040，于是
+// 560 高的窗口落在 y=260 而不是 240（实测偏低 20px）。这里取真实工作区，保持窗口
+// 尺寸不变、只改位置。
+func centerWindow(hwnd uintptr) {
+	var wa, wr nativeRect
+	if ok, _, _ := procSystemParamsInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0); ok == 0 {
+		return
+	}
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr))); ok == 0 {
+		return
+	}
+	w, h := int(wr.right-wr.left), int(wr.bottom-wr.top)
+	x := (int(wa.left) + int(wa.right)) / 2
+	y := (int(wa.top) + int(wa.bottom)) / 2
+	procSetWindowPos.Call(hwnd, 0, uintptr(x-w/2), uintptr(y-h/2), 0, 0, swpNoSize|swpNoZOrder)
 }
 
 // setupFrameless 去掉系统标题栏并消除顶部白边（保留 WS_THICKFRAME，

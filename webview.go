@@ -40,7 +40,12 @@ func openWebView(url string) (ok bool) {
 		},
 	})
 	// 无边框一体化：去掉系统标题栏，窗口控制交给页面自绘标题栏；须在 Navigate 前注册
-	setupFrameless(w, uintptr(w.Window()))
+	hwnd := uintptr(w.Window())
+	setupFrameless(w, hwnd)
+	// WindowOptions.Center 用的是 SM_CYSCREEN（整块屏幕），1080 高的屏幕上会把 560 高的
+	// 窗口摆到 y=260，比真正的工作区中心低 20px。这里按工作区重摆一次 —— 窗口此时尚未
+	// 显示，位置会随首次显示一起生效。
+	centerWindow(hwnd)
 	w.Navigate(url)
 	w.Run()
 	return true
