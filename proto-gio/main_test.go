@@ -1,0 +1,601 @@
+//go:build windows
+
+package main
+
+import (
+	"image"
+	"strings"
+	"testing"
+	"time"
+
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+	"gioui.org/widget"
+)
+
+// 点击回归测试。
+//
+// 背景：Gio 的 Clickable.layout 会先循环 Update 把本帧事件消费干净，再调用内容
+// 函数（widget/button.go:83-90）。因此把 Clicked 写在 Layout 的内容函数里时，
+// 事件早已被取走，Clicked 恒为 false —— 表现为「所有按钮点击都无效」。下面两个
+// 用例把这个行为固定住，防止再次写反。
+
+// optionBtn 控制卡「选项」按钮的中心坐标（PxPerDp=1，由离屏快照像素测量得到）。
+// 控制卡紧贴标题栏下沿（标题栏 48dp，卡占 y=48..103），控件带在卡内 10dp 内边距
+// 里即 y=58..93，中心 76。
+const (
+	optionBtnX = 540
+	optionBtnY = 76
+)
+
+// newHarness 构造一个不依赖窗口的离屏 ui 及其输入路由
+func newHarness() (*ui, *input.Router, *op.Ops) {
+	u := &ui{
+		th:      newTheme(),
+		engine:  NewEngine(),
+		list:    widget.List{Axis: layout.Vertical},
+		toastCh: make(chan string, 1),
+		snapCh:  make(chan snapshot, 1),
+	}
+	u.initEditors()
+	return u, new(input.Router), new(op.Ops)
+}
+
+// renderFrame 渲染一帧整窗界面并提交本帧的输入操作
+func renderFrame(u *ui, router *input.Router, ops *op.Ops, now time.Time) {
+	renderFrameAt(u, router, ops, now, image.Pt(winW, winH))
+}
+
+// renderFrameAt 同 renderFrame，窗口尺寸可指定：横向滚动只在窄窗下触发
+// （表格最小内容宽 = 固定列 552dp + 主机名列 120dp = 672dp）。
+func renderFrameAt(u *ui, router *input.Router, ops *op.Ops, now time.Time, size image.Point) {
+	ops.Reset()
+	u.layout(layout.Context{
+		Ops:         ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Now:         now,
+		Source:      router.Source(),
+		Constraints: layout.Exact(size),
+	})
+	router.Frame(ops)
+}
+
+// rowOffsetPx 数据行列表当前的滚动偏移（PxPerDp = 1，像素即 dp）
+func rowOffsetPx(u *ui) int {
+	return u.listRowOffset(layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}})
+}
+
+// clickAt 向输入路由注入一次完整的按下 + 抬起。at 是相对时间戳
+// （pointer.Event.Time 为 time.Duration，基准未定义）。
+func clickAt(router *input.Router, x, y int, at time.Duration) {
+	p := f32.Pt(float32(x), float32(y))
+	router.Queue(
+		pointer.Event{
+			Kind: pointer.Press, Source: pointer.Mouse,
+			Position: p, Buttons: pointer.ButtonPrimary, Time: at,
+		},
+		pointer.Event{
+			Kind: pointer.Release, Source: pointer.Mouse,
+			Position: p, Buttons: pointer.ButtonPrimary, Time: at + time.Millisecond,
+		},
+	)
+}
+
+// TestClickedInsideLayoutIsLost 固定错误写法的行为：Clicked 位于 Layout 的内容
+// 函数内，点击事件被 Layout 自身消费，回调永不触发。
+func TestClickedInsideLayoutIsLost(t *testing.T) {
+	var (
+		router input.Router
+		ops    op.Ops
+		btn    widget.Clickable
+		clicks int
+	)
+	size := image.Pt(200, 50)
+	now := time.Now()
+
+	run := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Now: now, Source: router.Source(), Constraints: layout.Exact(size),
+		}
+		btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			if btn.Clicked(gtx) { // ← 写在内容函数里
+				clicks++
+			}
+			return layout.Dimensions{Size: size}
+		})
+		router.Frame(&ops)
+	}
+
+	run()                        // 注册命中区
+	clickAt(&router, 100, 25, 0) // 命中按钮中心
+	now = now.Add(time.Millisecond)
+	run() // 分发事件
+
+	if clicks != 0 {
+		t.Fatalf("Clicked 写在 Layout 内容函数内本应收不到点击，实际收到 %d 次", clicks)
+	}
+}
+
+// TestClickedBeforeLayoutWorks 固定修复后的写法：Clicked 在 Layout 之前调用，
+// 同一坐标的点击必然触发回调。
+func TestClickedBeforeLayoutWorks(t *testing.T) {
+	var (
+		router input.Router
+		ops    op.Ops
+		btn    widget.Clickable
+		clicks int
+	)
+	size := image.Pt(200, 50)
+	now := time.Now()
+
+	run := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Now: now, Source: router.Source(), Constraints: layout.Exact(size),
+		}
+		if btn.Clicked(gtx) { // ← 先判定
+			clicks++
+		}
+		btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Dimensions{Size: size}
+		})
+		router.Frame(&ops)
+	}
+
+	run()
+	clickAt(&router, 100, 25, 0)
+	now = now.Add(time.Millisecond)
+	run()
+
+	if clicks != 1 {
+		t.Fatalf("期望收到 1 次点击，实际 %d 次", clicks)
+	}
+}
+
+// TestOptionButtonOpensDialog 端到端验证：在真实界面布局里点击控制卡的「选项」
+// 按钮，应打开选项对话框。
+func TestOptionButtonOpensDialog(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)           // 注册命中区
+	clickAt(router, optionBtnX, optionBtnY, 0) // 点击「选项」
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+
+	if !u.opts.open {
+		t.Fatal("点击「选项」按钮未打开对话框")
+	}
+}
+
+// moveAt 向输入路由注入一次鼠标移动
+func moveAt(router *input.Router, x, y int, at time.Duration) {
+	router.Queue(pointer.Event{
+		Kind: pointer.Move, Source: pointer.Mouse,
+		Position: f32.Pt(float32(x), float32(y)), Time: at,
+	})
+}
+
+// TestWindowButtonsHitArea 标题栏窗口按钮的内容只是一个 10dp 图标，若命中区跟着
+// 图标尺寸走就只有 10×10，用户几乎点不到。这里把「命中区等于整个 46×48 按钮盒」
+// 这一事实固定下来。
+func TestWindowButtonsHitArea(t *testing.T) {
+	const closeBtnX, closeBtnY = 756, 24 // 标题栏「关闭」按钮中心（按钮盒 y=0..47，图标居中）
+
+	u, router, ops := newHarness()
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)
+	moveAt(router, closeBtnX, closeBtnY, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+
+	if !u.btnClose.Hovered() {
+		t.Fatal("鼠标位于关闭按钮中心却未判定为 hover，命中区可能被缩成了图标大小")
+	}
+}
+
+// TestShellExecuteProcResolves 校验「用系统浏览器打开外链」所依赖的 Win32 过程
+// 能被解析。ShellExecuteW 位于 shell32.dll，若误声明在 user32.dll 上，编译期不
+// 会报错、只在首次调用时 panic，页脚的作者链接会直接把进程打挂。
+func TestShellExecuteProcResolves(t *testing.T) {
+	if err := procShellExecuteW.Find(); err != nil {
+		t.Fatalf("ShellExecuteW 无法解析：%v", err)
+	}
+}
+
+// hostInputX/Y 主搜索框中心（输入框盒 y=58..93，中心 76）；blankPoints 是若干处
+// 「非输入框的空白处」
+const (
+	hostInputX = 200
+	hostInputY = 76
+)
+
+// TestPointerTagsDistinct 固定一个踩过的坑：Go 允许同一结构体里的两个零尺寸字段
+// 共用地址（&u.hostHit == &u.focusTag 会为 true），而 Gio 以 event.Tag 标签地址
+// 区分指针处理器（io/input/router.go:775）。两者一旦撞名，先布局的 focusCatcher
+// 会把按下事件取走，输入框聚焦层永远收不到 —— 表现为「点输入框空白处不聚焦」。
+// 因此标签字段必须用带一字节的 pointerTag，不能是 struct{}。
+func TestPointerTagsDistinct(t *testing.T) {
+	u, _, _ := newHarness()
+	if any(&u.hostHit) == any(&u.focusTag) {
+		t.Fatal("hostHit 与 focusTag 指向同一地址，会被 Gio 当成同一个事件标签")
+	}
+}
+
+// TestClickBlankInHostInputFocuses 输入框整框任意位置按下都要取得焦点。
+//
+// 编辑器自身的命中区只到「提示 / 文本」自然尺寸（widget/editor.go:759），空框时
+// 提示「域名或 IPv4 地址」只有约一百多像素宽；左内边距、右侧空白与上下窄条此前
+// 全都点不动。这里把这些位置逐一固定住，防止命中区再次退化成文字大小。
+func TestClickBlankInHostInputFocuses(t *testing.T) {
+	pts := []struct {
+		name string
+		x, y int
+	}{
+		{"提示文字左侧内边距", 30, hostInputY},
+		{"提示文字右侧空白", 300, hostInputY},
+		{"靠右空白", 400, hostInputY},
+		{"右边缘", 440, hostInputY},
+		{"上窄条", 300, hostInputY - 13},
+		{"下窄条", 300, hostInputY + 13},
+	}
+	for _, p := range pts {
+		t.Run(p.name, func(t *testing.T) {
+			u, router, ops := newHarness()
+			now := time.Now()
+
+			renderFrame(u, router, ops, now)
+			clickAt(router, p.x, p.y, 0)
+			renderFrame(u, router, ops, now.Add(time.Millisecond))
+
+			if !router.Source().Focused(&u.host) {
+				t.Fatalf("点击输入框「%s」(%d,%d) 后未取得焦点", p.name, p.x, p.y)
+			}
+		})
+	}
+}
+
+// TestClickBlankClearsFocus 校验失焦兜底：点搜索框取得焦点后，再点任意空白处
+// 必须丢失焦点。这里覆盖页面留白、卡片间隙、表头、表格空白区、页脚五处 —— 其中
+// 表格区被列表的滚动处理器与行 hover 处理器覆盖，需要 PassOp 放行才能穿透。
+func TestClickBlankClearsFocus(t *testing.T) {
+	blanks := []struct {
+		name string
+		x, y int
+	}{
+		{"页面左留白", 5, 300},
+		{"控制卡与表格卡之间", 300, 108},
+		{"表头", 300, 129},
+		{"表格空白区", 300, 300},
+		{"页脚", 600, 545},
+	}
+	for _, b := range blanks {
+		t.Run(b.name, func(t *testing.T) {
+			u, router, ops := newHarness()
+			now := time.Now()
+
+			renderFrame(u, router, ops, now)
+			clickAt(router, hostInputX, hostInputY, 0) // 先点搜索框取得焦点
+			renderFrame(u, router, ops, now.Add(time.Millisecond))
+			if !router.Source().Focused(&u.host) {
+				t.Fatal("点击搜索框未取得焦点")
+			}
+
+			clickAt(router, b.x, b.y, 100*time.Millisecond) // 再点空白处
+			renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+			if router.Source().Focused(&u.host) {
+				t.Fatalf("点击「%s」(%d,%d) 后搜索框仍持有焦点", b.name, b.x, b.y)
+			}
+		})
+	}
+}
+
+// TestClickBlankInRowsClearsFocus 与上一条同因，但表格里已经有数据行：行 hover 的
+// Clickable 与列表滚动处理器都覆盖该区域，仍应能穿透到失焦兜底。主机名列还多一层
+// 单元格级的悬停判定器（hostCell），同样不得挡住按下事件。
+func TestClickBlankInRowsClearsFocus(t *testing.T) {
+	for _, p := range []struct {
+		name string
+		x, y int
+	}{
+		{"数值列", 300, 200},
+		{"主机名列", hostCellX, 200},
+	} {
+		t.Run(p.name, func(t *testing.T) {
+			u, router, ops := newHarness()
+			rows := make([]Row, 12)
+			for i := range rows {
+				rows[i] = Row{No: i + 1, IP: "1.1.1.1", Sent: 3, Recv: 3}
+			}
+			u.snap = snapshot{rows: rows}
+			now := time.Now()
+
+			renderFrame(u, router, ops, now)
+			clickAt(router, hostInputX, hostInputY, 0)
+			renderFrame(u, router, ops, now.Add(time.Millisecond))
+			if !router.Source().Focused(&u.host) {
+				t.Fatal("点击搜索框未取得焦点")
+			}
+
+			clickAt(router, p.x, p.y, 100*time.Millisecond) // 表格正文的一行上
+			renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+			if router.Source().Focused(&u.host) {
+				t.Fatalf("点击表格「%s」(%d,%d) 后搜索框仍持有焦点", p.name, p.x, p.y)
+			}
+		})
+	}
+}
+
+// dialogCancelX/Y 选项对话框「取消」按钮中心（PxPerDp=1，离屏快照像素测量）。
+// 卡片 190..590 × 131..427，页脚按钮带 y=380..415；「取消」宽 54dp，横跨 518..572。
+const (
+	dialogCancelX = 545
+	dialogCancelY = 398
+)
+
+// TestDialogScrimClickDoesNotClose 选项对话框只能由「取消」关闭。
+//
+// 遮罩此前带「点击任意处关闭」，与需求不符。这里固定两件事：点遮罩不关、点「取消」
+// 才关；顺带确认遮罩确实吞掉了点击 —— 遮罩若没有指针处理器，事件会穿透到下面的
+// 表格与搜索框，表现为点一下遮罩就把输入框聚焦了。
+func TestDialogScrimClickDoesNotClose(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)
+	clickAt(router, optionBtnX, optionBtnY, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	if !u.opts.open {
+		t.Fatal("点击「选项」按钮未打开对话框")
+	}
+
+	// 遮罩上的两处空白：卡片左侧、卡片下方
+	for _, p := range []struct {
+		name string
+		x, y int
+	}{
+		{"卡片左侧", 60, 280},
+		{"卡片下方", 300, 500},
+	} {
+		clickAt(router, p.x, p.y, 2*time.Millisecond)
+		renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+		if !u.opts.open {
+			t.Fatalf("点击遮罩「%s」(%d,%d) 关闭了对话框，应只能由「取消」关闭", p.name, p.x, p.y)
+		}
+		if router.Source().Focused(&u.host) {
+			t.Fatalf("点击遮罩「%s」把焦点透传给了搜索框，遮罩未吞掉点击", p.name)
+		}
+	}
+
+	clickAt(router, dialogCancelX, dialogCancelY, 3*time.Millisecond)
+	renderFrame(u, router, ops, now.Add(3*time.Millisecond))
+	if u.opts.open {
+		t.Fatal("点击「取消」未关闭对话框")
+	}
+}
+
+// TestColsKeepsBaseline 固定一个坑：cols 会给每个格子套一层「定宽 / 弹性」包装来改写
+// Size.X，而 layout.Dimensions 的 Baseline 零值就是 0，很容易顺手丢掉。丢掉之后
+// 交叉轴的 Baseline 对齐会把该格当成「基线贴底边」（ascent = 整个盒高），它反而成了
+// 全行的对齐基准，别的列被推到它底边那条线上 —— 表现就是序号、主机名、数值的基线
+// 互相错开（实测差 3px，即用户报告的「小字和 1.1.1.1 / one.one.one.one 没垂直对齐」）。
+func TestColsKeepsBaseline(t *testing.T) {
+	// 盒子只回尺寸与基线，不画东西
+	box := func(h, bl int) layout.Widget {
+		return func(gtx layout.Context) layout.Dimensions {
+			return layout.Dimensions{Size: image.Pt(10, h), Baseline: bl}
+		}
+	}
+	// 前两格是「ascent 最大」的候选（序号列与主机名列），后面几格矮一些
+	cells := [9]layout.Widget{box(20, 5), box(20, 8)} // ascent 15 / 12
+	for i := 2; i < 9; i++ {
+		cells[i] = box(14, 4) // ascent 10
+	}
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: time.Now(),
+		Constraints: layout.Constraints{Max: image.Pt(752, 32)},
+	}
+	dims := cols(gtx, [9]int{100, 100, 100, 100, 100, 100, 100, 100, 100}, cells)
+	if want := 20 - 15; dims.Baseline != want {
+		t.Fatalf("cols 基线 = %d，期望 %d（块高 %d − 最大 ascent 15）：包装层把子项的 Baseline 丢了",
+			dims.Baseline, want, dims.Size.Y)
+	}
+}
+
+// TestRowHoverCoversWholeRow 数据行 hover 的命中区应是整行（32dp），而不是内容那
+// 19dp —— 对齐 web 版 tr:hover 覆盖整行，行的上下留白也要能触发高亮。
+func TestRowHoverCoversWholeRow(t *testing.T) {
+	u, router, ops := newHarness()
+	u.snap = snapshot{rows: []Row{{No: 1, IP: "1.1.1.1", Sent: 1, Recv: 1}}}
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)
+	moveAt(router, 300, 149, 0) // 行 1 上沿（行 146..177，行分隔线落在 177/209/241…）
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+
+	if !u.hover[0].Hovered() {
+		t.Fatal("鼠标位于数据行上沿却未判定为 hover，行命中区可能被缩成了内容高度")
+	}
+}
+
+// TestScrollAxisRouting 表格的两个滚动轴互不干扰：纵向滚轮只动数据行列表，横向滚轮
+// 只动横向列表。两条滚动条各驱动一个 layout.List（层级上横向在外、纵向在内），
+// Gio 的输入路由按 pointer.Filter.ScrollX / ScrollY 把滚动增量按轴分给各自的处理器
+// （io/input/pointer.go:337 clampScroll）。接反了就会互相带动。
+func TestScrollAxisRouting(t *testing.T) {
+	const w, h = 620, 420 // 窄窗：卡片内容 592px < 最小内容宽 672px，横向可滚动
+	u, router, ops := newHarness()
+	rows := make([]Row, 40)
+	for i := range rows {
+		rows[i] = Row{No: i + 1, IP: "1.1.1.1", Sent: 3, Recv: 3}
+	}
+	u.snap = snapshot{rows: rows}
+	now := time.Now()
+	size := image.Pt(w, h)
+	renderFrameAt(u, router, ops, now, size)
+
+	at := f32.Pt(300, 300) // 表格正文上
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: at, Time: 0})
+	router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: at,
+		Scroll: f32.Pt(0, 200), Time: time.Millisecond})
+	renderFrameAt(u, router, ops, now.Add(time.Millisecond), size)
+	if off := rowOffsetPx(u); off != 200 {
+		t.Fatalf("纵向滚轮后数据行偏移 = %d，期望 200", off)
+	}
+	if off := u.hlist.Position.Offset; off != 0 {
+		t.Fatalf("纵向滚轮把横向列表也滚了：offset = %d", off)
+	}
+
+	router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: at,
+		Scroll: f32.Pt(120, 0), Time: 2 * time.Millisecond})
+	renderFrameAt(u, router, ops, now.Add(2*time.Millisecond), size)
+	if off := u.hlist.Position.Offset; off == 0 {
+		t.Fatal("横向滚轮没有滚动横向列表")
+	}
+	if off := rowOffsetPx(u); off != 200 {
+		t.Fatalf("横向滚轮把纵向列表也滚了：偏移 %d -> %d", 200, off)
+	}
+}
+
+// dragAt 向输入路由注入一次「按下 → 移动 → 抬起」。
+//
+// 中间那步必须是 pointer.Move：Gio 只在指针处于按下状态时把 Move 内部转成 Drag
+// （io/input/pointer.go:758），直接投递 Drag 会 panic（:771 unsupported pointer
+// event type）。
+func dragAt(router *input.Router, x0, y0, x1, y1 int, at time.Duration) {
+	p0, p1 := f32.Pt(float32(x0), float32(y0)), f32.Pt(float32(x1), float32(y1))
+	router.Queue(
+		pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Position: p0, Buttons: pointer.ButtonPrimary, Time: at},
+		pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p1, Buttons: pointer.ButtonPrimary, Time: at + time.Millisecond},
+		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p1, Buttons: pointer.ButtonPrimary, Time: at + 2*time.Millisecond},
+	)
+}
+
+// hostCellX / hostRow1Y 主机名单元格内的采样点：控制卡 y=48..103，表头 y=114..146，
+// 行 1 为 y=146..178；主机名列去掉 44dp 序号列、再让开 10dp 内边距，从 x=58 起。
+const (
+	hostCellX  = 100
+	hostRow1Y  = 162
+	valueCellX = 600 // 同一行的「平均(ms)」列
+)
+
+// TestHostNameTooltipOnOverflow 主机名放不下时，鼠标悬停该单元格要弹出全称，
+// 移到同一行的数值列则收起 —— 悬停判定必须是单元格级，不能借用覆盖整行的 hover。
+//
+// 判据是「自然宽 > 可用宽」而不是 widget.Label 的截断标记：Gio 默认不拆词，超长
+// 域名不会折行、也不带省略号，而是整行溢出后被卡片裁掉，截断标记对它恒为 0。
+func TestHostNameTooltipOnOverflow(t *testing.T) {
+	long := strings.Repeat("very-long-hostname.", 12) + "example.com"
+	u, router, ops := newHarness()
+	u.snap = snapshot{rows: []Row{{No: 1, Name: long, IP: "1.1.1.1", Sent: 1, Recv: 1}}}
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)
+	if u.tipText != "" {
+		t.Fatalf("鼠标尚未进入窗口就弹出了提示：%q", u.tipText)
+	}
+
+	moveAt(router, hostCellX, hostRow1Y, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	if want := long + " (1.1.1.1)"; u.tipText != want {
+		t.Fatalf("悬停超长主机名未弹出全称提示：got %q want %q", u.tipText, want)
+	}
+	// 单元格级悬停判定器不得影响整行 hover 高亮（web 版 tr:hover 覆盖整行）
+	if !u.hover[0].Hovered() {
+		t.Fatal("悬停主机名单元格后整行 hover 高亮丢失")
+	}
+
+	moveAt(router, valueCellX, hostRow1Y, 2*time.Millisecond)
+	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+	if u.tipText != "" {
+		t.Fatalf("鼠标移到数值列后仍弹出主机名提示：%q", u.tipText)
+	}
+}
+
+// TestHostNameTooltipNotOnShortName 主机名放得下时不该弹提示。
+func TestHostNameTooltipNotOnShortName(t *testing.T) {
+	u, router, ops := newHarness()
+	u.snap = snapshot{rows: []Row{{No: 1, Name: "one.one.one.one", IP: "1.1.1.1", Sent: 1, Recv: 1}}}
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)
+	moveAt(router, hostCellX, hostRow1Y, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	if u.tipText != "" {
+		t.Fatalf("主机名并未超出列宽却弹出了提示：%q", u.tipText)
+	}
+}
+
+// colBoundaryX 主机名列右缘（= 列边界 1）在窗口坐标下的横坐标：卡片左边距 14dp +
+// 序号列 44dp + 主机名列默认渲染宽 200dp。默认 780dp 窗口下卡片内框 752dp，固定列
+// 合计 552dp、余量 200dp 全给主机名列（见 colWidths），故边界落在 258。
+// 表头纵向占 y=114..146（控制卡 y=48..103，其后 gap 10dp）。
+const (
+	colBoundaryX = 14 + 44 + 200
+	colHeaderY   = 130
+)
+
+// TestColResizeByHeaderDrag 表头列边界可拖动改列宽：把主机名列拉宽后，超长主机名能
+// 整行显示，不必再靠横向滚动或悬停提示去看全称。
+func TestColResizeByHeaderDrag(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+	renderFrame(u, router, ops, now)
+	if got := u.colPx[hostCol]; got != 200 {
+		t.Fatalf("默认窗口下主机名列渲染宽 = %d，期望 200（列边界坐标由它推出）", got)
+	}
+
+	// 向右拖 120px：主机名列 200 -> 320，表格内容宽 752 -> 872，超出视口即出横向滚动条
+	dragAt(router, colBoundaryX, colHeaderY, colBoundaryX+120, colHeaderY, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	if got := u.colW[hostCol]; got != 320 {
+		t.Fatalf("向右拖 120px 后主机名列宽 = %ddp，期望 320", got)
+	}
+
+	// 列宽要到下一帧才反映到渲染尺寸上（colPx 在 tableCard 开头按当前 colW 算出）
+	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+	if got := u.colPx[hostCol]; got != 320 {
+		t.Fatalf("拖动后本帧渲染宽 = %d，期望 320", got)
+	}
+	total := 0
+	for _, cw := range u.colPx {
+		total += cw
+	}
+	if want := 552 + 320; total != want {
+		t.Fatalf("表格内容宽 = %d，期望 %d（其余列不应受影响）", total, want)
+	}
+
+	// 向左拖回并越过下限：clamp 到 colMinW，不会把列拖没
+	dragAt(router, colBoundaryX+120, colHeaderY, colBoundaryX-500, colHeaderY, 3*time.Millisecond)
+	renderFrame(u, router, ops, now.Add(3*time.Millisecond))
+	if got := u.colW[hostCol]; got != colMinW {
+		t.Fatalf("向左超量拖动后主机名列宽 = %ddp，期望下限 %d", got, colMinW)
+	}
+}
+
+// TestColHandleHover 鼠标移进列边界应点亮该边界（用于画 1px 竖线），移开即熄灭。
+// 顺带固定「命中带只有 8dp 宽」——离得远的表头空白不属于任何边界。
+func TestColHandleHover(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+	renderFrame(u, router, ops, now)
+
+	moveAt(router, colBoundaryX, colHeaderY, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	if !u.colHot[hostCol] {
+		t.Fatal("鼠标位于主机名列右缘却未点亮该列边界")
+	}
+
+	moveAt(router, colBoundaryX-40, colHeaderY, 2*time.Millisecond) // 边界左侧 40px，超出 ±4dp 命中带
+	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+	if u.colHot[hostCol] {
+		t.Fatal("鼠标移到命中带之外仍点亮列边界，命中带可能过宽")
+	}
+}
