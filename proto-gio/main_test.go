@@ -4,12 +4,15 @@ package main
 
 import (
 	"image"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -51,7 +54,7 @@ func renderFrame(u *ui, router *input.Router, ops *op.Ops, now time.Time) {
 }
 
 // renderFrameAt 同 renderFrame，窗口尺寸可指定：横向滚动只在窄窗下触发
-// （表格最小内容宽 = 固定列 552dp + 主机名列 120dp = 672dp）。
+// （表格最小内容宽 = 固定列 632dp + 主机名列 120dp = 752dp，恰等于默认窗口视口）。
 func renderFrameAt(u *ui, router *input.Router, ops *op.Ops, now time.Time, size image.Point) {
 	ops.Reset()
 	u.layout(layout.Context{
@@ -333,10 +336,11 @@ func TestClickBlankInRowsClearsFocus(t *testing.T) {
 }
 
 // dialogCancelX/Y 选项对话框「取消」按钮中心（PxPerDp=1，离屏快照像素测量）。
-// 卡片 190..590 × 131..427，页脚按钮带 y=380..415；「取消」宽 54dp，横跨 518..572。
+// 表单新增「归属地APIKey」一行后卡片增高 46px：卡片 190..590 × 108..450（原
+// 131..427），页脚按钮带随底缘下移，「取消」中心 398 -> 421。
 const (
 	dialogCancelX = 545
-	dialogCancelY = 398
+	dialogCancelY = 421
 )
 
 // TestDialogScrimClickDoesNotClose 选项对话框只能由「取消」关闭。
@@ -393,8 +397,8 @@ func TestColsKeepsBaseline(t *testing.T) {
 		}
 	}
 	// 前两格是「ascent 最大」的候选（序号列与主机名列），后面几格矮一些
-	cells := [9]layout.Widget{box(20, 5), box(20, 8)} // ascent 15 / 12
-	for i := 2; i < 9; i++ {
+	cells := [10]layout.Widget{box(20, 5), box(20, 8)} // ascent 15 / 12
+	for i := 2; i < 10; i++ {
 		cells[i] = box(14, 4) // ascent 10
 	}
 	var ops op.Ops
@@ -402,7 +406,7 @@ func TestColsKeepsBaseline(t *testing.T) {
 		Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: time.Now(),
 		Constraints: layout.Constraints{Max: image.Pt(752, 32)},
 	}
-	dims := cols(gtx, [9]int{100, 100, 100, 100, 100, 100, 100, 100, 100}, cells)
+	dims := cols(gtx, [10]int{100, 100, 100, 100, 100, 100, 100, 100, 100, 100}, cells)
 	if want := 20 - 15; dims.Baseline != want {
 		t.Fatalf("cols 基线 = %d，期望 %d（块高 %d − 最大 ascent 15）：包装层把子项的 Baseline 丢了",
 			dims.Baseline, want, dims.Size.Y)
@@ -430,7 +434,7 @@ func TestRowHoverCoversWholeRow(t *testing.T) {
 // Gio 的输入路由按 pointer.Filter.ScrollX / ScrollY 把滚动增量按轴分给各自的处理器
 // （io/input/pointer.go:337 clampScroll）。接反了就会互相带动。
 func TestScrollAxisRouting(t *testing.T) {
-	const w, h = 620, 420 // 窄窗：卡片内容 592px < 最小内容宽 672px，横向可滚动
+	const w, h = 620, 420 // 窄窗：卡片内容 592px < 最小内容宽 752px，横向可滚动
 	u, router, ops := newHarness()
 	rows := make([]Row, 40)
 	for i := range rows {
@@ -520,9 +524,12 @@ func TestHostNameTooltipOnOverflow(t *testing.T) {
 }
 
 // TestHostNameTooltipNotOnShortName 主机名放得下时不该弹提示。
+// 样本须是 120dp 默认列宽（内框 100px）下确实放得下的：仅 IP 一项。
 func TestHostNameTooltipNotOnShortName(t *testing.T) {
 	u, router, ops := newHarness()
 	u.snap = snapshot{rows: []Row{{No: 1, Name: "one.one.one.one", IP: "1.1.1.1", Sent: 1, Recv: 1}}}
+	u.colW[hostCol] = 320 // 把主机名列拖宽到放得下该样本（320dp 内框 300px）
+
 	now := time.Now()
 
 	renderFrame(u, router, ops, now)
@@ -534,11 +541,12 @@ func TestHostNameTooltipNotOnShortName(t *testing.T) {
 }
 
 // colBoundaryX 主机名列右缘（= 列边界 1）在窗口坐标下的横坐标：卡片左边距 14dp +
-// 序号列 44dp + 主机名列默认渲染宽 200dp。默认 780dp 窗口下卡片内框 752dp，固定列
-// 合计 552dp、余量 200dp 全给主机名列（见 colWidths），故边界落在 258。
+// 序号列 44dp + 主机名列默认渲染宽 120dp。默认 780dp 窗口下卡片内框 752dp，新增
+// 归属地列（80dp）后固定列合计 632dp，主机名列保持下限 120dp（见 colWidths），
+// 表格内容宽 752dp 恰好铺满视口、不出横向滚动条。
 // 表头纵向占 y=114..146（控制卡 y=48..103，其后 gap 10dp）。
 const (
-	colBoundaryX = 14 + 44 + 200
+	colBoundaryX = 14 + 44 + 120
 	colHeaderY   = 130
 )
 
@@ -548,27 +556,27 @@ func TestColResizeByHeaderDrag(t *testing.T) {
 	u, router, ops := newHarness()
 	now := time.Now()
 	renderFrame(u, router, ops, now)
-	if got := u.colPx[hostCol]; got != 200 {
-		t.Fatalf("默认窗口下主机名列渲染宽 = %d，期望 200（列边界坐标由它推出）", got)
+	if got := u.colPx[hostCol]; got != 120 {
+		t.Fatalf("默认窗口下主机名列渲染宽 = %d，期望 120（列边界坐标由它推出）", got)
 	}
 
-	// 向右拖 120px：主机名列 200 -> 320，表格内容宽 752 -> 872，超出视口即出横向滚动条
+	// 向右拖 120px：主机名列 120 -> 240，表格内容宽 752 -> 872，超出视口出横向滚动条
 	dragAt(router, colBoundaryX, colHeaderY, colBoundaryX+120, colHeaderY, 0)
 	renderFrame(u, router, ops, now.Add(time.Millisecond))
-	if got := u.colW[hostCol]; got != 320 {
-		t.Fatalf("向右拖 120px 后主机名列宽 = %ddp，期望 320", got)
+	if got := u.colW[hostCol]; got != 240 {
+		t.Fatalf("向右拖 120px 后主机名列宽 = %ddp，期望 240", got)
 	}
 
 	// 列宽要到下一帧才反映到渲染尺寸上（colPx 在 tableCard 开头按当前 colW 算出）
 	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
-	if got := u.colPx[hostCol]; got != 320 {
-		t.Fatalf("拖动后本帧渲染宽 = %d，期望 320", got)
+	if got := u.colPx[hostCol]; got != 240 {
+		t.Fatalf("拖动后本帧渲染宽 = %d，期望 240", got)
 	}
 	total := 0
 	for _, cw := range u.colPx {
 		total += cw
 	}
-	if want := 552 + 320; total != want {
+	if want := 632 + 240; total != want {
 		t.Fatalf("表格内容宽 = %d，期望 %d（其余列不应受影响）", total, want)
 	}
 
@@ -597,5 +605,129 @@ func TestColHandleHover(t *testing.T) {
 	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
 	if u.colHot[hostCol] {
 		t.Fatal("鼠标移到命中带之外仍点亮列边界，命中带可能过宽")
+	}
+}
+
+// TestOptionEditorWholeBoxFocusable 选项输入框的整框都要能取得焦点。
+//
+// 编辑器命中区只到「文本/提示」自然尺寸（widget/editor.go:759），而选项输入框的
+// 提示是空串，空框时命中区几乎零宽 —— 点击输入框大部分区域都拿不到焦点。修复
+// 方案与 hostInput 相同：optRow 底层铺一块整框的「按下即聚焦」层（optHitLayer）。
+// 这里对每个输入行各点一次「远离文字的右侧空白」，四行都必须能聚焦。
+func TestOptionEditorWholeBoxFocusable(t *testing.T) {
+	rows := []struct {
+		name string
+		ed   func(*ui) *widget.Editor
+		hit  func(*ui) *pointerTag
+	}{
+		{"间隔", func(u *ui) *widget.Editor { return &u.opts.iv }, func(u *ui) *pointerTag { return &u.opts.ivHit }},
+		{"Ping大小", func(u *ui) *widget.Editor { return &u.opts.size }, func(u *ui) *pointerTag { return &u.opts.sizeHit }},
+		{"最大主机数", func(u *ui) *widget.Editor { return &u.opts.maxRows }, func(u *ui) *pointerTag { return &u.opts.maxRowsHit }},
+		{"归属地APIKey", func(u *ui) *widget.Editor { return &u.opts.key }, func(u *ui) *pointerTag { return &u.opts.keyHit }},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			u, router, ops := newHarness()
+			ed, hit := r.ed(u), r.hit(u)
+			now := time.Now()
+			layoutRow := func() {
+				ops.Reset()
+				gtx := layout.Context{
+					Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+					Now: now, Source: router.Source(),
+					Constraints: layout.Exact(image.Pt(400, 60)),
+				}
+				u.optRow(gtx, r.name+"：", ed, hit)
+				router.Frame(ops)
+			}
+
+			layoutRow()                 // 注册命中区
+			clickAt(router, 370, 30, 0) // 输入框右侧空白（文本自然宽度之外）
+			layoutRow()                 // 分发事件
+			if !router.Source().Focused(ed) {
+				t.Fatalf("点击选项输入框「%s」右侧空白未取得焦点", r.name)
+			}
+		})
+	}
+}
+
+// TestConfigRoundTrip 选项落盘往返：写入 config.ini 后 loadConfig 能原样恢复
+// 探测参数与 KEY（harness 的 cfgPath 为空，需显式指向临时目录）。
+func TestConfigRoundTrip(t *testing.T) {
+	u, _, _ := newHarness()
+	u.cfgPath = filepath.Join(t.TempDir(), "config.ini")
+	if err := writeConfig(u.cfgPath, map[string]string{
+		"interval": "0.5",
+		"size":     "64",
+		"max_rows": "32",
+		"resolve":  "1",
+		"geo_key":  "sk_test_roundtrip",
+	}); err != nil {
+		t.Fatalf("writeConfig: %v", err)
+	}
+	u.loadConfig()
+	c := u.engine.GetConfig()
+	if c.IntervalMS != 500 || c.Size != 64 || c.MaxRows != 32 || !c.Resolve {
+		t.Fatalf("加载后的引擎配置不符：IntervalMS=%d Size=%d MaxRows=%d Resolve=%v",
+			c.IntervalMS, c.Size, c.MaxRows, c.Resolve)
+	}
+	if u.geoKey != "sk_test_roundtrip" {
+		t.Fatalf("geoKey = %q，期望 sk_test_roundtrip", u.geoKey)
+	}
+}
+
+// TestConfigBadValuesFallback 配置里缺键、越界值、注释行与 section 头都按无效
+// 处理，全部维持默认值。
+func TestConfigBadValuesFallback(t *testing.T) {
+	u, _, _ := newHarness()
+	u.cfgPath = filepath.Join(t.TempDir(), "config.ini")
+	if err := os.WriteFile(u.cfgPath, []byte(
+		"# 注释\n\ninterval = 99\nsize = abc\n[sec]\nmax_rows = -1\n; 注释\nresolve = maybe\n"), 0o644); err != nil {
+		t.Fatalf("写配置: %v", err)
+	}
+	u.loadConfig()
+	if got := u.engine.GetConfig(); got != DefaultConfig() {
+		t.Fatalf("非法配置未回退默认值： %+v", got)
+	}
+	if u.geoKey != "" {
+		t.Fatalf("geoKey = %q，期望空", u.geoKey)
+	}
+}
+
+// TestOptionEditorBackspaceAfterFocus 预置旧值的选项输入框，点击聚焦后退格必须
+// 能删到旧值。
+//
+// SetText 会把光标钉在文本开头（widget/editor.go:886 显式 SetCaret(0, 0)），而
+// 「按下即聚焦」层只聚焦不定位光标 —— 光标留在 0 时打字插在最前、退格删不到
+// 旧值。openOptions 的修法是回填后把光标移到末尾；本用例模拟该行为并固定住。
+func TestOptionEditorBackspaceAfterFocus(t *testing.T) {
+	u, router, ops := newHarness()
+	ed := &u.opts.iv
+	ed.SetText("1.0")
+	ed.SetCaret(ed.Len(), ed.Len()) // openOptions 的修法
+	now := time.Now()
+
+	layoutRow := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Now: now, Source: router.Source(),
+			Constraints: layout.Exact(image.Pt(400, 60)),
+		}
+		u.optRow(gtx, "间隔（秒）：", ed, &u.opts.ivHit)
+		router.Frame(ops)
+	}
+
+	layoutRow()                 // 注册命中区
+	clickAt(router, 370, 30, 0) // 点击输入框右侧空白 → 聚焦
+	layoutRow()                 // 分发按下事件、执行 FocusCmd
+	if !router.Source().Focused(ed) {
+		t.Fatal("点击输入框空白处未取得焦点")
+	}
+
+	router.Queue(key.Event{Name: key.NameDeleteBackward, State: key.Press})
+	layoutRow()
+	if got := ed.Text(); got != "1." {
+		t.Fatalf("聚焦后退格应删掉末尾的 0，文本 = %q，期望 %q", got, "1.")
 	}
 }

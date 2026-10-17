@@ -30,7 +30,7 @@ import (
 
 const (
 	appTitle   = "WinMTR-Go"
-	appVersion = "v0.1.3"
+	appVersion = "v0.1.4"
 	// authorURL 页脚作者外链，同 web 版 footer 的 a[href]
 	authorURL = "https://www.aimole.cn"
 	// toastDur toast 驻留时长，同 web 版 1800ms
@@ -61,6 +61,10 @@ type options struct {
 	iv      widget.Editor // 间隔（秒）
 	size    widget.Editor // Ping 大小（字节）
 	maxRows widget.Editor // 列表中的最大主机数
+	key     widget.Editor // 归属地 API Key（aimole /api/v1/ip）
+	// 各输入行的「按下即聚焦」层标签（见 ui.optHitLayer）。标签以地址区分，
+	// 必须每行一个，不能共用。
+	ivHit, sizeHit, maxRowsHit, keyHit pointerTag
 }
 
 // pointerTag 自定义指针事件标签。
@@ -96,21 +100,25 @@ type ui struct {
 	btnMin, btnMax, btnClose                           widget.Clickable
 	hover                                              [maxHops]widget.Clickable // 数据行 hover 底色
 	hostHover                                          [maxHops]widget.Clickable // 主机名单元格悬停（每行独立，见 hostCell）
+	geoHover                                           [maxHops]widget.Clickable // 归属地单元格悬停（每行独立，同 hostCell）
 	list                                               widget.List
 	hlist                                              layout.List      // 表格横向滚动（零值即 Axis: Horizontal）
 	hbar                                               widget.Scrollbar // 横向滚动条状态（竖条复用 list 内嵌的那个）
 	// colW 用户拖拽表头后各列的宽度（dp）；0 表示该列尚未被拖动过、取默认值 colWDef[i]。
 	// colPx 是本帧实际渲染的宽度（像素），由 colWidths 在 tableCard 里算好，表头与数据
 	// 行共用同一份，两行才严格对齐。
-	colW  [9]int
-	colPx [9]int
+	colW  [10]int
+	colPx [10]int
 	// colTags 表头各列右缘拖拽命中带的指针标签（每列一个，见 colHandle）
-	colTags [9]pointerTag
+	colTags [10]pointerTag
 	// colHot 鼠标当前悬停的列边界（用于画 1px 竖线）；colDrag 是拖拽进行态
-	colHot  [9]bool
+	colHot  [10]bool
 	colDrag colDrag
 
 	opts      options
+	geoKey    string   // 归属地接口 KEY（选项对话框配置，随选项落盘 config.ini）
+	geo       geoCache // IP → 归属地文本缓存
+	cfgPath   string   // 配置文件路径（%AppData%\winmtr-go\config.ini）；空 = 不读写盘（离屏测试环境）
 	hwnd      uintptr
 	maximized bool
 
@@ -171,6 +179,9 @@ func run(w *app.Window) error {
 	// 只解码原始位图，缩放交给 logoView 按当前 DPI 需要的物理边长做（见该函数注释）
 	u.logoSrc = loadAppIcon(iconICO)
 	u.initEditors()
+	u.cfgPath, _ = configPath() // 解析失败则不读写盘，选项维持默认
+	u.loadConfig()
+	u.geo.inv = w.Invalidate // 归属地查询完成后请求重绘
 
 	// 便捷参数：proto-gio.exe 223.5.5.5 启动即自动开始探测（仅供原型验证）
 	if len(os.Args) > 1 && os.Args[1] != "" {
@@ -225,6 +236,7 @@ func (u *ui) initEditors() {
 	u.opts.iv.SingleLine, u.opts.iv.Filter = true, "0123456789."
 	u.opts.size.SingleLine, u.opts.size.Filter = true, "0123456789"
 	u.opts.maxRows.SingleLine, u.opts.maxRows.Filter = true, "0123456789"
+	u.opts.key.SingleLine = true // KEY 为 40 位字符，不做字符过滤
 }
 
 // pump 取走最新快照与待显示的 toast（每帧至多一次）
@@ -232,6 +244,7 @@ func (u *ui) pump() {
 	select {
 	case s := <-u.snapCh:
 		u.snap = s
+		u.geoRefresh(s.rows) // 快照里新出现的 IP 触发一次归属地查询（UI goroutine，geoKey 因此无需同步）
 	default:
 	}
 	select {
@@ -254,6 +267,18 @@ func (u *ui) showToast(msg string) {
 	u.w.Invalidate()
 }
 
+// geoRefresh 比对快照里出现的 IP，触发归属地查询。只在 pump（UI goroutine）里
+// 调用——geoKey 与缓存查询入口因此单 goroutine 访问，无需同步；真正的网络请求
+// 由 ensure 内部再开 goroutine。缓存命中或未配 KEY 时是零开销空操作；渲染层
+// （geoCell）只读缓存、不触发请求。
+func (u *ui) geoRefresh(rows []Row) {
+	for _, r := range rows {
+		if r.IP != "" {
+			u.geo.ensure(r.IP, u.geoKey)
+		}
+	}
+}
+
 // toggle 开始/停止探测
 func (u *ui) toggle() {
 	if u.engine.Running() {
@@ -267,17 +292,23 @@ func (u *ui) toggle() {
 	}
 	if err := u.engine.Start(target); err != nil {
 		u.showToast(err.Error())
+		return
+	}
+	if u.geoKey == "" {
+		u.showToast("请配置归属地 API Key")
 	}
 }
 
-// tsv 生成与 web 版一致的 TSV 文本（复制/导出共用）
+// tsv 生成复制/导出共用的 TSV 文本。列序与 web 版基本一致，但 Gio 版在主机名后
+// 多一列归属地（web 版 buildTSV 尚无此列）。
 func (u *ui) tsv() string {
 	var b strings.Builder
-	b.WriteString("主机名\t丢包率\t发送\t接收\t最佳\t平均\t最差\t最近\r\n")
+	b.WriteString("主机名\t归属地\t丢包率\t发送\t接收\t最佳\t平均\t最差\t最近\r\n")
 	for _, r := range u.snap.rows {
 		host := hostFull(r)
 		loss := strconv.FormatFloat(r.Loss, 'f', 2, 64) + "%"
-		fmt.Fprintf(&b, "%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\r\n", host, loss, r.Sent, r.Recv, r.Best, r.Avg, r.Worst, r.Last)
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\r\n",
+			host, u.geo.text(r.IP), loss, r.Sent, r.Recv, r.Best, r.Avg, r.Worst, r.Last)
 	}
 	return b.String()
 }
@@ -323,6 +354,13 @@ func (u *ui) openOptions() {
 	u.opts.size.SetText(strconv.Itoa(c.Size))
 	u.opts.maxRows.SetText(strconv.Itoa(c.MaxRows))
 	u.opts.resolve.Value = c.Resolve
+	u.opts.key.SetText(u.geoKey)
+	// SetText 会把光标钉在文本开头（widget/editor.go:886 显式 SetCaret(0, 0)），
+	// 且「按下即聚焦」层只聚焦不定位光标 —— 不重置的话，聚焦后打字插在最前、
+	// 退格前面无字符可删，旧值既改不了也删不掉。移到末尾即「点开就能续写/退格」。
+	for _, ed := range [...]*widget.Editor{&u.opts.iv, &u.opts.size, &u.opts.maxRows, &u.opts.key} {
+		ed.SetCaret(ed.Len(), ed.Len())
+	}
 	u.opts.open = true
 }
 
@@ -349,7 +387,16 @@ func (u *ui) applyOptions() {
 	c.MaxRows = maxRows
 	c.Resolve = u.opts.resolve.Value
 	u.engine.SetConfig(c)
+	// KEY 变更后清空归属地缓存，已有 IP 按新 KEY 重新查询
+	if key := strings.TrimSpace(u.opts.key.Text()); key != u.geoKey {
+		u.geoKey = key
+		u.geo.reset()
+	}
 	u.opts.open = false
+	if err := u.saveConfig(c); err != nil {
+		u.showToast("选项已保存，但写入配置失败：" + err.Error())
+		return
+	}
 	u.showToast("选项已保存")
 }
 

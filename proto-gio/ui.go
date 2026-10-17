@@ -69,10 +69,14 @@ var (
 	colOnDark = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 )
 
-// colWDef 各列的默认宽度（dp）：序号/主机名/丢包率/发送/接收/最佳/平均/最差/最近。
+// colWDef 各列的默认宽度（dp）：序号/主机名/归属地/丢包率/发送/接收/最佳/平均/最差/最近。
 // 主机名列这里是**下限**，本帧实际宽度还要加上卡片余量（见 colWidths）；用户拖动
 // 表头边界后的宽度记在 ui.colW 里，那份一旦非零就覆盖这里。
-var colWDef = [9]int{44, hostMinW, 84, 56, 56, 78, 78, 78, 78}
+// 归属地是本版新增列：文本常超宽（如「中国 浙江省 杭州 阿里巴巴」），放不下时靠
+// 悬停提示看全称（同主机名的 tooltip 机制）。默认 80dp 是刻意收窄的：固定列合计
+// 632dp + 主机名下限 120dp = 752dp，恰好等于默认 780dp 窗口的卡片内框宽，不出
+// 横向滚动条；再宽哪怕 1dp 都会默认拉出滚动条。
+var colWDef = [10]int{44, hostMinW, 80, 84, 56, 56, 78, 78, 78, 78}
 
 const (
 	// titleBarH 标题栏高度。web 版 header 是 54px，但它带 margin-bottom:-10px 抵消
@@ -705,8 +709,8 @@ func (u *ui) listRowOffset(gtx layout.Context) int {
 // 每列先取「用户拖拽后的宽度，没有就用默认 colWDef」，主机名列最后把卡片余量全部
 // 吃掉：窗口比表格宽时表格仍铺满卡片、右侧不留空隙；窗口更窄时保持设定值，差额交给
 // 横向滚动条（见 tableCard 的 contentW / needH）。
-func (u *ui) colWidths(gtx layout.Context, vpW int) [9]int {
-	var w [9]int
+func (u *ui) colWidths(gtx layout.Context, vpW int) [10]int {
+	var w [10]int
 	fixed := 0
 	for i := range w {
 		dp := colWDef[i]
@@ -773,9 +777,10 @@ func (u *ui) tableHeader(gtx layout.Context) layout.Dimensions {
 				// web 版 th 为 11.5px/500 常规字体（仅 th.num 右对齐，字体仍是 sans-serif）。
 				// 序号列在 web 版是 th 左 / td 右，两行错开；这里统一为右对齐，
 				// 让表头与下方数据在同一列内严格齐平。
-				return cols(gtx, u.colPx, [9]layout.Widget{
+				return cols(gtx, u.colPx, [10]layout.Widget{
 					rightCell(headText(u.th, "序号", colDim)),
 					leftCell(headText(u.th, "主机名", colDim)),
+					leftCell(headText(u.th, "归属地", colDim)),
 					rightCell(headText(u.th, "丢包率", colDim)),
 					rightCell(headText(u.th, "发送", colDim)),
 					rightCell(headText(u.th, "接收", colDim)),
@@ -900,9 +905,10 @@ func (u *ui) tableRow(gtx layout.Context, i int) layout.Dimensions {
 				// 顺带把命中区从「内容那 19px」扩到整行 32px，对齐 web 版
 				// tr:hover 覆盖整行，行的上下留白也能触发高亮。
 				macro := op.Record(gtx.Ops)
-				dims := cols(gtx, u.colPx, [9]layout.Widget{
+				dims := cols(gtx, u.colPx, [10]layout.Widget{
 					rightCell(numText(u.th, strconv.Itoa(r.No), 12.2, colNum)),
 					leftCell(u.hostCell(r, i)),
+					leftCell(u.geoCell(r, i)),
 					rightCell(u.lossBadge(r.Loss)),
 					rightCell(numText(u.th, strconv.Itoa(r.Sent), 12.2, colNum)),
 					rightCell(numText(u.th, strconv.Itoa(r.Recv), 12.2, colNum)),
@@ -1002,6 +1008,30 @@ func hostFull(r Row) string {
 		return r.Err
 	default:
 		return "主机没有响应"
+	}
+}
+
+// geoCell 归属地单元格：读缓存渲染（未知/查询中显示「未知」），文字超宽时悬停
+// 提示全称。悬停判定与 hostCell 一样用每行独立的 Clickable，不借用整行 hover
+// —— 否则鼠标停在数值列上也会弹出归属地。这里只读缓存、绝不触发网络请求，
+// 查询由 400ms 快照 goroutine 的 geoRefresh 负责。
+func (u *ui) geoCell(r Row, i int) layout.Widget {
+	btn := &u.geoHover[i%maxHops]
+	return func(gtx layout.Context) layout.Dimensions {
+		for btn.Clicked(gtx) {
+			// 只借它拿悬停状态，点击语义本身丢弃
+		}
+		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			avail := gtx.Constraints.Max.X
+			txt := u.geo.text(r.IP)
+			l := material.Label(u.th, unit.Sp(12), txt)
+			l.Color, l.MaxLines = colText, 1
+			dims := l.Layout(gtx)
+			if u.textWidth(gtx, txt, 12, font.Font{}) > avail && btn.Hovered() {
+				u.tipText = txt
+			}
+			return dims
+		})
 	}
 }
 
@@ -1154,19 +1184,23 @@ func (u *ui) dialogCard(gtx layout.Context) layout.Dimensions {
 					func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return u.optRow(gtx, "间隔（秒）：", &u.opts.iv)
+								return u.optRow(gtx, "间隔（秒）：", &u.opts.iv, &u.opts.ivHit)
 							}),
 							layout.Rigid(vgap(13)),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return u.optRow(gtx, "Ping大小(字节)：", &u.opts.size)
+								return u.optRow(gtx, "Ping大小(字节)：", &u.opts.size, &u.opts.sizeHit)
 							}),
 							layout.Rigid(vgap(13)),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return u.optRow(gtx, "列表中的最大主机数：", &u.opts.maxRows)
+								return u.optRow(gtx, "列表中的最大主机数：", &u.opts.maxRows, &u.opts.maxRowsHit)
 							}),
 							layout.Rigid(vgap(13)),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return u.optCheck(gtx, "解析名称：", &u.opts.resolve)
+							}),
+							layout.Rigid(vgap(13)),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return u.optRow(gtx, "归属地APIKey：", &u.opts.key, &u.opts.keyHit)
 							}),
 						)
 					})
@@ -1214,8 +1248,8 @@ func optLabel(th *material.Theme, txt string) layout.Widget {
 	}
 }
 
-// optRow 表单项：定宽标签 + 数字输入框
-func (u *ui) optRow(gtx layout.Context, labelTxt string, ed *widget.Editor) layout.Dimensions {
+// optRow 表单项：定宽标签 + 数字输入框。hit 是该行「按下即聚焦」层的指针标签。
+func (u *ui) optRow(gtx layout.Context, labelTxt string, ed *widget.Editor, hit *pointerTag) layout.Dimensions {
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(optLabel(u.th, labelTxt)),
 		layout.Rigid(hgap(10)),
@@ -1226,16 +1260,23 @@ func (u *ui) optRow(gtx layout.Context, labelTxt string, ed *widget.Editor) layo
 				gtx.Constraints.Min, gtx.Constraints.Max = box, box
 				layout.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx,
 					func(gtx layout.Context) layout.Dimensions {
-						// 同 hostInput：编辑器不响应 Min.Y，须用 Stack{W} 才能垂直居中
+						// 同 hostInput：编辑器不响应 Min.Y，须用 Stack{W} 才能垂直居中。
+						// 底层子项是整框的按下即聚焦层，兼当占位（否则编辑器命中区
+						// 只到文本自然尺寸，空白处点不动，见 optHitLayer）。
 						return layout.Stack{Alignment: layout.W}.Layout(gtx,
 							layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-								return layout.Dimensions{Size: gtx.Constraints.Max}
+								return u.optHitLayer(gtx, ed, hit)
 							}),
 							layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+								// 字体沿用主题默认（雅黑），与主输入框一致。不能用 Consolas：
+								// 它的 lineGap 特别大且被 gioui 并入行盒 descent（text/gotext.go:807-809
+								// 的 -Descent+Gap，见 gio-pitfalls 第 19 条），光标高 = 整个行盒、与
+								// 字形刚性绑定在不对称的行盒上 —— 文字居中则光标偏 4px，光标居中则
+								// 文字偏 4px，无解。雅黑 lineGap = 0，行盒对称，Stack{W} 块居中后
+								// 文字与光标同时落在正中。
 								e := material.Editor(u.th, ed, "")
 								e.TextSize = unit.Sp(13)
 								e.Color = colText
-								e.Font.Typeface = "Consolas"
 								return e.Layout(gtx)
 							}),
 						)
@@ -1245,6 +1286,31 @@ func (u *ui) optRow(gtx layout.Context, labelTxt string, ed *widget.Editor) layo
 			return layout.Dimensions{Size: box}
 		}),
 	)
+}
+
+// optHitLayer 选项输入框的「按下即聚焦」层，铺满整框。
+//
+// 需要它是因为编辑器自身的命中区只到「文本/提示」的自然尺寸（widget/editor.go:759），
+// 而选项输入框的提示是空串——空框时命中区几乎零宽，表现为点击输入框大部分区域都
+// 无法取得焦点。方案同 hostInput 的 hostHitLayer：用「按下」而非 Clickable 的
+// 「点击」（Release 可能被其它手势 grab 而收不到，焦点回不来），本层与失焦兜底
+// 在同一帧 gtx.Execute，后入队的 FocusCmd 胜出，焦点不闪。
+func (u *ui) optHitLayer(gtx layout.Context, ed *widget.Editor, hit *pointerTag) layout.Dimensions {
+	sz := gtx.Constraints.Max
+	gtx.Constraints.Min = sz
+	defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
+	pointer.CursorText.Add(gtx.Ops)
+	event.Op(gtx.Ops, hit)
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: hit, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Press {
+			gtx.Execute(key.FocusCmd{Tag: ed})
+		}
+	}
+	return layout.Dimensions{Size: sz}
 }
 
 // optCheck 表单项：定宽标签 + 复选框
@@ -1435,8 +1501,8 @@ func headText(th *material.Theme, txt string, c color.NRGBA) layout.Widget {
 // 每格都要回填 Baseline：本层为了改写 Size.X 得包一层 Rigid，没法直接返回 Inset 的
 // 结果，但基线必须原样带出去。丢了它，交叉轴的 Baseline 对齐会把该格当成「基线贴底
 // 边」（b = 整个盒高），主机名反而成了整行的对齐基准，其它列被推到它底边那条线上。
-func cols(gtx layout.Context, width [9]int, cells [9]layout.Widget) layout.Dimensions {
-	kids := make([]layout.FlexChild, 0, 9)
+func cols(gtx layout.Context, width [10]int, cells [10]layout.Widget) layout.Dimensions {
+	kids := make([]layout.FlexChild, 0, 10)
 	for i, cell := range cells {
 		w, content := width[i], cell
 		kids = append(kids, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
