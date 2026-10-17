@@ -1,6 +1,6 @@
 //go:build windows
 
-// 离屏渲染界面快照（评审/自查用）：proto-gio.exe --shot <输出目录>
+// 离屏渲染界面快照（评审/自查用）：WinMTR-Go.exe --shot <输出目录>
 // 走 Gio 的 headless GPU 渲染，得到与窗口内完全一致的像素，绕开 PrintWindow 对
 // D3D 窗口抓不全的老问题。
 package main
@@ -61,10 +61,11 @@ func runShots(dir string) error {
 	return nil
 }
 
-// pullSnapshot 取一次引擎状态到快照（等价于窗口版的 400ms 定时拉取）
+// pullSnapshot 取一次引擎状态到快照（等价于窗口版 pump 的定时拉取，含触发
+// 归属地查询：保留地址立即本地标注；公网 IP 为异步查询，出图时未回仍显示「未知」）
 func (u *ui) pullSnapshot() {
 	target, dest, probes := u.engine.Status()
-	u.snap = snapshot{
+	s := snapshot{
 		running: u.engine.Running(),
 		target:  target,
 		dest:    dest,
@@ -72,6 +73,8 @@ func (u *ui) pullSnapshot() {
 		rows:    u.engine.Snapshot(),
 		cfg:     u.engine.GetConfig(),
 	}
+	u.snap = s
+	u.geoRefresh(s.rows)
 }
 
 // renderPNG 离屏渲染一帧并写出 PNG

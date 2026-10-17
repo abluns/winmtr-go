@@ -1,7 +1,8 @@
 //go:build windows
 
-// Gio 原型界面层：对齐 static/index.html 的配色、尺寸与交互。
-// 阶段二补齐：无边框自绘标题栏、丢包率胶囊、选项对话框、复制/导出/toast。
+// 界面层（Gio 自绘）：配色、尺寸与交互沿用原 WebView2 版 static/index.html 的设计
+// （该文件已随主线切换移除，历史版本可从 git 历史查阅）。
+// 无边框自绘标题栏、丢包率胶囊、选项对话框、复制/导出/toast。
 package main
 
 import (
