@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/font"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -41,6 +43,7 @@ func newHarness() (*ui, *input.Router, *op.Ops) {
 		th:      newTheme(),
 		engine:  NewEngine(),
 		list:    widget.List{Axis: layout.Vertical},
+		lic:     licenseDlg{list: layout.List{Axis: layout.Vertical}},
 		toastCh: make(chan string, 1),
 		snapCh:  make(chan snapshot, 1),
 	}
@@ -729,5 +732,48 @@ func TestOptionEditorBackspaceAfterFocus(t *testing.T) {
 	layoutRow()
 	if got := ed.Text(); got != "1." {
 		t.Fatalf("聚焦后退格应删掉末尾的 0，文本 = %q，期望 %q", got, "1.")
+	}
+}
+
+// TestLicenseDialogFooterOpenClose 页脚协议标注点击弹出许可证对话框，「关闭」可关。
+//
+// 点击坐标不写死：页脚标注横坐标按本帧文案用 textWidth 实测推算，关闭按钮坐标由
+// licenseCard 的几何常量（460dp 宽水平居中 / 页脚条内边距 / ctrlH）推出。
+func TestLicenseDialogFooterOpenClose(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+
+	// 度量用 gtx：不进输入路由，只量文字尺寸
+	var mops op.Ops
+	mgtx := layout.Context{Ops: &mops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	normal := font.Font{Weight: font.Normal}
+	prefix := fmt.Sprintf("探测间隔 %d ms · Ping 大小 %d 字节 · 作者：",
+		u.snap.cfg.IntervalMS, u.snap.cfg.Size) + "abluns · " + appVersion + " · "
+
+	renderFrame(u, router, ops, now) // 首帧注册页脚命中区
+	clickAt(router,
+		4+u.textWidth(mgtx, prefix, 11, normal)+u.textWidth(mgtx, licenseNotice, 11, normal)/2,
+		winH-17, time.Second)
+
+	now = now.Add(time.Millisecond)
+	renderFrame(u, router, ops, now) // 分发点击 → 打开对话框并注册卡片命中区
+	if !u.lic.open {
+		t.Fatal("点击页脚协议标注未弹出许可证对话框")
+	}
+
+	// 关闭按钮：卡片 460dp 水平居中、贴页脚条右内边距 18dp；垂直方向卡片居中，
+	// 按钮中心距卡片底缘 13dp + 半个 ctrlH。卡高 = 标题条 + 正文(限高340) + 按钮条。
+	titleH := lbl(u.th, "许可证", 14.5, colText, font.SemiBold)(mgtx).Size.Y
+	cardH := (13 + 13 + titleH) + (14 + 14 + 340) + (13 + 13 + ctrlH)
+	btnW := u.textWidth(mgtx, "关闭", 13, font.Font{Weight: font.Medium}) + 2*14
+	clickAt(router,
+		(winW-460)/2+460-18-btnW/2,
+		(winH-cardH)/2+cardH-13-ctrlH/2,
+		2*time.Second)
+
+	now = now.Add(time.Millisecond)
+	renderFrame(u, router, ops, now)
+	if u.lic.open {
+		t.Fatal("点击「关闭」未关闭许可证对话框")
 	}
 }

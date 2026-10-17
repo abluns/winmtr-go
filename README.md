@@ -71,6 +71,7 @@ shot.go               --shot 离屏渲染快照（开发用）
 icon.ico              图标源文件
 rsrc.syso             编译时自动链接的资源对象（图标）
 build.cmd             构建脚本
+LICENSE               许可证全文（MIT + Commons Clause，构建时嵌入二进制）
 main_test.go          离屏回归测试（布局坐标、交互、配置往返）
 geo_test.go           归属地离线回归测试（注入 RoundTripper，不联网）
 extract_host_test.go  主机名提取的单元测试
@@ -81,3 +82,7 @@ extract_host_test.go  主机名提取的单元测试
 - 中间跳的 Time Exceeded 回包在 Windows 原始套接字上收不到（golang/go#38427），因此探测直接走 IP Helper 的 `IcmpSendEcho`，与 WinMTR 的 ICMP.DLL 同源，无需管理员权限
 - 仅 IPv4 目标；`IP_SUCCESS` 与 `IP_TTL_EXPIRED_TRANSIT` 计为有效回应，判定逻辑与 WinMTR 一致
 - 归属地接口不做本地节流：请求频率上限由接口按 Key 等级执行，本程序只以 IP 级缓存保证不重复请求
+
+## 许可证
+
+MIT + Commons Clause：在 MIT 的基础上追加 Commons Clause v1.0 条件——不得收费销售本软件，也不得以其为核心价值提供收费服务（含托管、咨询/支持）；个人使用、修改与非商业分发不受影响。完整文本见根目录 `LICENSE`，程序内点击页脚「MIT + Commons Clause」可随时查看。

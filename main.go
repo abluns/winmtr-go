@@ -5,6 +5,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"image"
 	"io"
@@ -37,9 +38,18 @@ const (
 	toastDur = 1800 * time.Millisecond
 	// techStack 页脚右侧的开发技术栈标注
 	techStack = "采用 Go + Gio 开发"
+	// licenseNotice 页脚协议标注，完整文本见仓库根目录 LICENSE
+	licenseNotice = "MIT + Commons Clause"
 	// 窗口默认尺寸（dp），同 web 版 780×560
 	winW, winH = 780, 560
 )
+
+// licenseText 仓库根目录 LICENSE 的全文，构建时嵌入单文件二进制，供页脚点击
+// 协议标注后的许可证对话框展示（exe 分发不带源码目录，运行时读不到该文件）。
+// string 型按官方文档以空白导入 embed（实测本工具链下具名导入报「未使用」）
+//
+//go:embed LICENSE
+var licenseText string
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {
@@ -65,6 +75,14 @@ type options struct {
 	// 各输入行的「按下即聚焦」层标签（见 ui.optHitLayer）。标签以地址区分，
 	// 必须每行一个，不能共用。
 	ivHit, sizeHit, maxRowsHit, keyHit pointerTag
+}
+
+// licenseDlg 许可证对话框：页脚点击协议标注弹出，展示嵌入的 LICENSE 全文
+type licenseDlg struct {
+	open  bool
+	scrim widget.Clickable
+	close widget.Clickable
+	list  layout.List // 全文超出卡高时竖向滚动
 }
 
 // pointerTag 自定义指针事件标签。
@@ -96,6 +114,7 @@ type ui struct {
 	hostHit                                            pointerTag // 输入框铺满的「按下即聚焦」层的事件标签
 	focusTag                                           pointerTag // 全窗失焦兜底的指针事件标签
 	btnLink                                            widget.Clickable
+	btnLicense                                         widget.Clickable
 	btnStart, btnOptions, btnCopy, btnExport, btnReset widget.Clickable
 	btnMin, btnMax, btnClose                           widget.Clickable
 	hover                                              [maxHops]widget.Clickable // 数据行 hover 底色
@@ -116,6 +135,7 @@ type ui struct {
 	colDrag colDrag
 
 	opts      options
+	lic       licenseDlg
 	geoKey    string   // 归属地接口 KEY（选项对话框配置，随选项落盘 config.ini）
 	geo       geoCache // IP → 归属地文本缓存
 	cfgPath   string   // 配置文件路径（%AppData%\winmtr-go\config.ini）；空 = 不读写盘（离屏测试环境）
@@ -173,6 +193,7 @@ func run(w *app.Window) error {
 		th:      newTheme(),
 		engine:  NewEngine(),
 		list:    widget.List{Axis: layout.Vertical},
+		lic:     licenseDlg{list: layout.List{Axis: layout.Vertical}},
 		toastCh: make(chan string, 1),
 		snapCh:  make(chan snapshot, 1),
 	}
@@ -362,6 +383,12 @@ func (u *ui) openOptions() {
 		ed.SetCaret(ed.Len(), ed.Len())
 	}
 	u.opts.open = true
+}
+
+// openLicense 打开许可证对话框，从协议全文开头显示
+func (u *ui) openLicense() {
+	u.lic.list.Position.First, u.lic.list.Position.Offset = 0, 0
+	u.lic.open = true
 }
 
 // applyOptions 校验并保存选项（范围同 web 版）

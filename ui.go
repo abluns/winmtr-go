@@ -204,7 +204,7 @@ func (u *ui) titleBar(gtx layout.Context) layout.Dimensions {
 			// 对齐 web 版 header 里 height:100% 的 .wbtn / #titlebar 整行可拖。
 			// 对话框弹出时禁用拖动，避免遮罩区仍被判定为标题栏。
 			rect := image.Pt(dims.Size.X, h)
-			if !u.opts.open {
+			if !u.opts.open && !u.lic.open {
 				defer clip.Rect{Max: rect}.Push(gtx.Ops).Pop()
 				system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
 			}
@@ -1097,7 +1097,7 @@ func (u *ui) emptyRow(gtx layout.Context) layout.Dimensions {
 	return layout.Center.Layout(gtx, lbl(u.th, "输入目标主机，点击「开始」进行探测", 13, colDim, font.Normal))
 }
 
-// footer 页脚：探测间隔/Ping 大小/作者链接/版本
+// footer 页脚：探测间隔/Ping 大小/作者链接/版本/协议
 func (u *ui) footer(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Left: unit.Dp(4), Right: unit.Dp(4), Bottom: unit.Dp(10)}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
@@ -1123,17 +1123,31 @@ func (u *ui) footer(gtx layout.Context) layout.Dimensions {
 						return dims
 					})
 				}),
-				layout.Rigid(lbl(u.th, " · "+appVersion, 11, colDim, font.Normal)),
+				layout.Rigid(lbl(u.th, " · "+appVersion+" · ", 11, colDim, font.Normal)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if u.btnLicense.Clicked(gtx) {
+						u.openLicense()
+					}
+					col := colDim
+					if u.btnLicense.Hovered() { // 可点击弹出许可证对话框，悬停变主色提示
+						col = colAccent
+					}
+					return u.btnLicense.Layout(gtx, lbl(u.th, licenseNotice, 11, col, font.Normal))
+				}),
 				layout.Flexed(1, flexSpacer),
 				layout.Rigid(lbl(u.th, techStack, 11, colDim, font.Normal)),
 			)
 		})
 }
 
-// dialogLayer 模态层：遮罩 + 选项对话框
+// dialogLayer 模态层：遮罩 + 对话框（选项 / 许可证，页脚互斥入口不会同开）
 func (u *ui) dialogLayer(gtx layout.Context) layout.Dimensions {
-	if !u.opts.open {
+	if !u.opts.open && !u.lic.open {
 		return layout.Dimensions{Size: gtx.Constraints.Max}
+	}
+	scrim, card := &u.opts.scrim, layout.Widget(u.dialogCard)
+	if u.lic.open {
+		scrim, card = &u.lic.scrim, u.licenseCard
 	}
 	return layout.Stack{Alignment: layout.Center}.Layout(gtx,
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
@@ -1141,16 +1155,16 @@ func (u *ui) dialogLayer(gtx layout.Context) layout.Dimensions {
 			// Constraints.Min 作为自身裁剪范围——不显式铺满就会得到一个空裁剪框，
 			// 遮罩既画不出来、也点不到。这里强制撑满整窗（同 web 版 .overlay inset:0）。
 			//
-			// 遮罩只挡不关：点击窗内任意位置都不关闭对话框，只有「取消」按钮能关。
+			// 遮罩只挡不关：点击窗内任意位置都不关闭对话框，只有「取消」「关闭」按钮能关。
 			// 仍保留 Clickable 是为了吞掉点击——遮罩本身要是没有指针处理器，
 			// 事件会穿透到下面的表格与输入框。
 			gtx.Constraints.Min = gtx.Constraints.Max
-			return u.opts.scrim.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return scrim.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				paint.FillShape(gtx.Ops, colScrim, clip.Rect{Max: gtx.Constraints.Max}.Op())
 				return layout.Dimensions{Size: gtx.Constraints.Max}
 			})
 		}),
-		layout.Stacked(u.dialogCard),
+		layout.Stacked(card),
 	)
 }
 
@@ -1227,6 +1241,67 @@ func (u *ui) dialogCard(gtx layout.Context) layout.Dimensions {
 									layout.Rigid(hgap(9)),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return u.lineButton(gtx, &u.opts.cancel, "取消", func() { u.opts.open = false })
+									}),
+								)
+							})
+					})
+			}),
+		)
+	})
+}
+
+// licenseCard 许可证对话框（460dp 宽）：标题 + 可滚动 LICENSE 全文 + 关闭按钮，
+// 骨架与 dialogCard 同源（panel 圆角描边 / 标题条 / 页脚按钮条）
+func (u *ui) licenseCard(gtx layout.Context) layout.Dimensions {
+	gtx.Constraints.Max.X = gtx.Dp(460)
+	return panel(gtx, gtx.Dp(14), colPanel, colLine, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 标题
+				return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
+					func(gtx layout.Context) layout.Dimensions {
+						return layout.Background{}.Layout(gtx,
+							func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Constraints.Min
+								paint.FillShape(gtx.Ops, colLine,
+									clip.Rect{Min: image.Pt(0, sz.Y-1), Max: image.Pt(sz.X, sz.Y)}.Op())
+								return layout.Dimensions{Size: sz}
+							},
+							func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(lbl(u.th, "许可证", 14.5, colText, font.SemiBold)),
+									layout.Flexed(1, flexSpacer),
+								)
+							})
+					})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 协议全文
+				return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
+					func(gtx layout.Context) layout.Dimensions {
+						// 限高滚动：List 高度 = min(全文高, 340dp)，超出部分滚动浏览
+						gtx.Constraints.Max.Y = gtx.Dp(340)
+						return u.lic.list.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+							return lbl(u.th, licenseText, 12, colText, font.Normal)(gtx)
+						})
+					})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 按钮区
+				return layout.Background{}.Layout(gtx,
+					func(gtx layout.Context) layout.Dimensions {
+						sz := gtx.Constraints.Min
+						// 必须裁剪到自身盒内：paint.Fill 是无界填充，会覆盖整块卡片，
+						// 把先绘制好的标题与正文一起涂掉。
+						paint.FillShape(gtx.Ops, colFootBg, clip.Rect{Max: sz}.Op())
+						paint.FillShape(gtx.Ops, colLine, clip.Rect{Max: image.Pt(sz.X, 1)}.Op())
+						return layout.Dimensions{Size: sz}
+					},
+					func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
+							func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Flexed(1, flexSpacer),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return u.lineButton(gtx, &u.lic.close, "关闭", func() { u.lic.open = false })
 									}),
 								)
 							})
