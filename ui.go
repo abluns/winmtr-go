@@ -579,8 +579,8 @@ func (u *ui) lineButton(gtx layout.Context, btn *widget.Clickable, txt string, a
 // 数据行列表（等价于 sticky 的「纵向不动、横向跟走」）。
 //
 // 两条滚动条各自持有一个 widget.Scrollbar（点击轨道 / 拖动指示条），叠加画在视口
-// 边缘。风格是细指示条，不是 Windows 经典滚动条（箭头 + 灰色轨道）—— 沿用原型自身
-// 的扁平语言，只对齐位置与行为。
+// 边缘。风格是细指示条，不是 Windows 经典滚动条（箭头 + 灰色轨道）—— 沿用界面
+// 自身的扁平语言，只对齐位置与行为。
 
 // tableCard 表格卡：表头 + 数据行 + 两条滚动条
 func (u *ui) tableCard(gtx layout.Context) layout.Dimensions {

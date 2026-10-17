@@ -134,7 +134,7 @@ type ui struct {
 }
 
 func main() {
-	// 离屏渲染界面快照：proto-gio.exe --shot <目录>
+	// 离屏渲染界面快照：WinMTR-Go.exe --shot <目录>
 	if len(os.Args) > 2 && os.Args[1] == "--shot" {
 		if err := runShots(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -183,7 +183,7 @@ func run(w *app.Window) error {
 	u.loadConfig()
 	u.geo.inv = w.Invalidate // 归属地查询完成后请求重绘
 
-	// 便捷参数：proto-gio.exe 223.5.5.5 启动即自动开始探测（仅供原型验证）
+	// 便捷参数：WinMTR-Go.exe 223.5.5.5 启动即自动开始探测
 	if len(os.Args) > 1 && os.Args[1] != "" {
 		u.host.SetText(os.Args[1])
 		u.toggle()
