@@ -42,8 +42,9 @@ func newHarness() (*ui, *input.Router, *op.Ops) {
 	u := &ui{
 		th:      newTheme(),
 		engine:  NewEngine(),
+		focused: true,
 		list:    widget.List{Axis: layout.Vertical},
-		lic:     licenseDlg{list: layout.List{Axis: layout.Vertical}},
+		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
 		toastCh: make(chan string, 1),
 		snapCh:  make(chan snapshot, 1),
 	}
@@ -68,6 +69,42 @@ func renderFrameAt(u *ui, router *input.Router, ops *op.Ops, now time.Time, size
 		Constraints: layout.Exact(size),
 	})
 	router.Frame(ops)
+}
+
+// TestSnapshotSame 固定「无变化不重绘」的判据：运行状态、计数、配置或任一行统计
+// 变了都必须认为不同；完全一致时才能跳过刷新。
+func TestSnapshotSame(t *testing.T) {
+	base := snapshot{
+		running: true, target: "example.com", dest: "1.1.1.1", probes: 10,
+		rows: []Row{{No: 1, Name: "a", IP: "1.1.1.1", Sent: 10, Recv: 10}},
+		cfg:  DefaultConfig(),
+	}
+	clone := func() snapshot {
+		c := base
+		c.rows = append([]Row(nil), base.rows...)
+		return c
+	}
+	if !base.same(clone()) {
+		t.Fatal("完全相同的快照被判为不同")
+	}
+	mutations := []struct {
+		name string
+		do   func(*snapshot)
+	}{
+		{"运行状态", func(s *snapshot) { s.running = false }},
+		{"目标", func(s *snapshot) { s.target = "other" }},
+		{"探测计数", func(s *snapshot) { s.probes++ }},
+		{"配置", func(s *snapshot) { s.cfg.Size++ }},
+		{"行统计", func(s *snapshot) { s.rows[0].Sent++ }},
+		{"行数", func(s *snapshot) { s.rows = nil }},
+	}
+	for _, m := range mutations {
+		s := clone()
+		m.do(&s)
+		if base.same(s) {
+			t.Fatalf("%s 变化后仍被判为相同", m.name)
+		}
+	}
 }
 
 // rowOffsetPx 数据行列表当前的滚动偏移（PxPerDp = 1，像素即 dp）
@@ -387,6 +424,32 @@ func TestDialogScrimClickDoesNotClose(t *testing.T) {
 	}
 }
 
+// TestDialogCancelSchedulesRedraw 点击「取消」后必须主动排下一帧。
+//
+// 对话框在本帧已经按旧状态画过；只把 open 置 false 而不排帧，窗口会停在旧画面
+// 上，直到鼠标移动或下一次快照刷新才消失，表现为「点了取消有明显延迟」。
+func TestDialogCancelSchedulesRedraw(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+
+	renderFrame(u, router, ops, now)
+	clickAt(router, optionBtnX, optionBtnY, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	if !u.opts.open {
+		t.Fatal("点击「选项」按钮未打开对话框")
+	}
+	router.WakeupTime() // 清掉打开对话框那一帧可能留下的 wakeup
+
+	clickAt(router, dialogCancelX, dialogCancelY, 2*time.Millisecond)
+	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+	if u.opts.open {
+		t.Fatal("点击「取消」未关闭对话框")
+	}
+	if _, ok := router.WakeupTime(); !ok {
+		t.Fatal("点击「取消」后没有安排下一帧，对话框会停留在旧画面上")
+	}
+}
+
 // TestColsKeepsBaseline 固定一个坑：cols 会给每个格子套一层「定宽 / 弹性」包装来改写
 // Size.X，而 layout.Dimensions 的 Baseline 零值就是 0，很容易顺手丢掉。丢掉之后
 // 交叉轴的 Baseline 对齐会把该格当成「基线贴底边」（ascent = 整个盒高），它反而成了
@@ -417,7 +480,7 @@ func TestColsKeepsBaseline(t *testing.T) {
 }
 
 // TestRowHoverCoversWholeRow 数据行 hover 的命中区应是整行（32dp），而不是内容那
-// 19dp —— 对齐 web 版 tr:hover 覆盖整行，行的上下留白也要能触发高亮。
+// 19dp —— 整行（含上下留白）都要能触发高亮，而不只是内容那 19dp。
 func TestRowHoverCoversWholeRow(t *testing.T) {
 	u, router, ops := newHarness()
 	u.snap = snapshot{rows: []Row{{No: 1, IP: "1.1.1.1", Sent: 1, Recv: 1}}}
@@ -514,7 +577,7 @@ func TestHostNameTooltipOnOverflow(t *testing.T) {
 	if want := long + " (1.1.1.1)"; u.tipText != want {
 		t.Fatalf("悬停超长主机名未弹出全称提示：got %q want %q", u.tipText, want)
 	}
-	// 单元格级悬停判定器不得影响整行 hover 高亮（web 版 tr:hover 覆盖整行）
+	// 单元格级悬停判定器不得影响整行 hover 高亮（整行都是命中区）
 	if !u.hover[0].Hovered() {
 		t.Fatal("悬停主机名单元格后整行 hover 高亮丢失")
 	}
@@ -589,6 +652,60 @@ func TestColResizeByHeaderDrag(t *testing.T) {
 	if got := u.colW[hostCol]; got != colMinW {
 		t.Fatalf("向左超量拖动后主机名列宽 = %ddp，期望下限 %d", got, colMinW)
 	}
+	// 显式宽度要真正生效：旧模型会让主机名再吸收 80px 余量、渲染回 120dp，
+	// 表现为「主机名列拖窄无效」。
+	renderFrame(u, router, ops, now.Add(4*time.Millisecond))
+	if got := u.colPx[hostCol]; got != colMinW {
+		t.Fatalf("主机名列渲染宽 = %d，期望 %d（显式宽度不应再被余量撑回）", got, colMinW)
+	}
+}
+
+// TestColResizeNonHostKeepsHostWidth 拖动归属地列（主机名右侧的列）的右缘时，只应改变
+// 归属地列：主机名列保持原宽、被拖边界跟手。旧模型把卡片余量无条件灌给主机名列，
+// 缩窄归属地列时余量反向加到主机名上，看起来就是「拖归属地，主机名反而变宽」。
+func TestColResizeNonHostKeepsHostWidth(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+	renderFrame(u, router, ops, now)
+	if got := u.colPx[hostCol]; got != hostMinW {
+		t.Fatalf("默认窗口下主机名列渲染宽 = %d，期望 %d", got, hostMinW)
+	}
+	geoX := colBoundaryX + 80 // 归属地列右缘：序号 44 + 主机名 120 + 归属地 80
+	total := func() int {
+		n := 0
+		for _, cw := range u.colPx {
+			n += cw
+		}
+		return n
+	}
+
+	// 向左拖 40：归属地 80 -> 40，主机名保持 120；内容宽 712，右侧留白。
+	dragAt(router, geoX, colHeaderY, geoX-40, colHeaderY, 0)
+	renderFrame(u, router, ops, now.Add(time.Millisecond))
+	renderFrame(u, router, ops, now.Add(2*time.Millisecond))
+	if got := u.colPx[hostCol]; got != hostMinW {
+		t.Fatalf("拖窄归属地列后主机名列宽 = %d，期望保持 %d（被反向撑大了）", got, hostMinW)
+	}
+	if got := u.colPx[2]; got != 40 {
+		t.Fatalf("归属地列宽 = %d，期望 40", got)
+	}
+	if got := total(); got != 712 {
+		t.Fatalf("缩窄后表格内容宽 = %d，期望 712（归属地缩到 40 后固定列 592 + 主机名 120）", got)
+	}
+
+	// 再向右拖 80：归属地 40 -> 120，主机名仍 120；内容宽 792，出横向滚动条。
+	dragAt(router, geoX-40, colHeaderY, geoX+40, colHeaderY, 3*time.Millisecond)
+	renderFrame(u, router, ops, now.Add(4*time.Millisecond))
+	renderFrame(u, router, ops, now.Add(5*time.Millisecond))
+	if got := u.colPx[hostCol]; got != hostMinW {
+		t.Fatalf("拖宽归属地列后主机名列宽 = %d，期望保持 %d", got, hostMinW)
+	}
+	if got := u.colPx[2]; got != 120 {
+		t.Fatalf("归属地列宽 = %d，期望 120", got)
+	}
+	if got := total(); got != 792 {
+		t.Fatalf("加宽后表格内容宽 = %d，期望 792", got)
+	}
 }
 
 // TestColHandleHover 鼠标移进列边界应点亮该边界（用于画 1px 竖线），移开即熄灭。
@@ -662,7 +779,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	if err := writeConfig(u.cfgPath, map[string]string{
 		"interval": "0.5",
 		"size":     "64",
-		"max_rows": "32",
+		"max_rows": "30",
 		"resolve":  "1",
 		"geo_key":  "sk_test_roundtrip",
 	}); err != nil {
@@ -670,7 +787,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	}
 	u.loadConfig()
 	c := u.engine.GetConfig()
-	if c.IntervalMS != 500 || c.Size != 64 || c.MaxRows != 32 || !c.Resolve {
+	if c.IntervalMS != 500 || c.Size != 64 || c.MaxRows != 30 || !c.Resolve {
 		t.Fatalf("加载后的引擎配置不符：IntervalMS=%d Size=%d MaxRows=%d Resolve=%v",
 			c.IntervalMS, c.Size, c.MaxRows, c.Resolve)
 	}
@@ -762,9 +879,9 @@ func TestLicenseDialogFooterOpenClose(t *testing.T) {
 	}
 
 	// 关闭按钮：卡片 460dp 水平居中、贴页脚条右内边距 18dp；垂直方向卡片居中，
-	// 按钮中心距卡片底缘 13dp + 半个 ctrlH。卡高 = 标题条 + 正文(限高340) + 按钮条。
-	titleH := lbl(u.th, "许可证", 14.5, colText, font.SemiBold)(mgtx).Size.Y
-	cardH := (13 + 13 + titleH) + (14 + 14 + 340) + (13 + 13 + ctrlH)
+	// 按钮中心距卡片底缘 13dp + 半个 ctrlH。卡片限高 min(476dp, 视口-32dp)：
+	// 默认 560dp 高时取 476dp（正文 Flexed 分到 340dp，与旧布局一致）。
+	cardH := min(476, winH-32)
 	btnW := u.textWidth(mgtx, "关闭", 13, font.Font{Weight: font.Medium}) + 2*14
 	clickAt(router,
 		(winW-460)/2+460-18-btnW/2,
@@ -775,5 +892,83 @@ func TestLicenseDialogFooterOpenClose(t *testing.T) {
 	renderFrame(u, router, ops, now)
 	if u.lic.open {
 		t.Fatal("点击「关闭」未关闭许可证对话框")
+	}
+}
+
+// TestLicenseDialogFitsMinWindow 最小窗口 560×380 下许可证对话框的页脚必须留在
+// 视口内：卡片按自然高度 476dp 居中时上下各被裁 48dp，「关闭」会落到窗口外。
+// 现在的实现把卡高限到 min(476dp, 视口高-32dp)，正文 Flexed 让出空间。
+func TestLicenseDialogFitsMinWindow(t *testing.T) {
+	u, router, ops := newHarness()
+	u.openLicense()
+	now := time.Now()
+	size := image.Pt(560, 380)
+	renderFrameAt(u, router, ops, now, size) // 注册卡片与按钮命中区
+
+	var mops op.Ops
+	mgtx := layout.Context{Ops: &mops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	cardH := min(476, size.Y-32)
+	btnW := u.textWidth(mgtx, "关闭", 13, font.Font{Weight: font.Medium}) + 2*14
+	clickAt(router,
+		(size.X-460)/2+460-18-btnW/2,
+		(size.Y-cardH)/2+cardH-13-ctrlH/2,
+		time.Second)
+
+	renderFrameAt(u, router, ops, now.Add(time.Millisecond), size)
+	if u.lic.open {
+		t.Fatal("最小窗口下点击「关闭」未关闭许可证对话框（页脚可能被裁到视口外）")
+	}
+}
+
+// TestEscapeClosesDialogs 遮罩是「点不关」的，Esc 是兜底出口（极端尺寸下页脚
+// 按钮仍可能被挤出视口）。两个对话框都要能被 Esc 关闭。
+func TestEscapeClosesDialogs(t *testing.T) {
+	u, router, ops := newHarness()
+	now := time.Now()
+
+	for _, tc := range []struct {
+		name string
+		open func()
+		is   func() bool
+	}{
+		{"选项", u.openOptions, func() bool { return u.opts.open }},
+		{"许可证", u.openLicense, func() bool { return u.lic.open }},
+	} {
+		tc.open()
+		renderFrame(u, router, ops, now) // 注册 key.Filter
+		if !tc.is() {
+			t.Fatalf("%s对话框未打开", tc.name)
+		}
+		router.Queue(key.Event{Name: key.NameEscape, State: key.Press})
+		now = now.Add(time.Millisecond)
+		renderFrame(u, router, ops, now)
+		if tc.is() {
+			t.Fatalf("Esc 未关闭%s对话框", tc.name)
+		}
+	}
+}
+
+// TestStatusPillStaysSingleLine 窄窗下状态胶囊只允许一行并省略，不能折成多行
+// 把标题栏撑高、压住表格。
+func TestStatusPillStaysSingleLine(t *testing.T) {
+	u, _, _ := newHarness()
+	u.snap = snapshot{
+		running: true,
+		target:  "a-very-long-target-hostname.example.com",
+		dest:    "203.0.113.42",
+		probes:  123456,
+	}
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(320, 48)),
+	}
+	d := u.statusPill(gtx)
+	if d.Size.Y > 48 {
+		t.Fatalf("状态胶囊高 %ddp，超出标题栏 48dp（文字被折行）", d.Size.Y)
+	}
+	if d.Size.X > 320 {
+		t.Fatalf("状态胶囊宽 %ddp，超出给定约束 320dp", d.Size.X)
 	}
 }

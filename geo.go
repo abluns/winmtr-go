@@ -30,13 +30,16 @@ var geoHTTP = &http.Client{Timeout: 10 * time.Second}
 type geoCache struct {
 	mu  sync.Mutex
 	m   map[string]string
+	gen uint64 // 缓存世代；reset 自增，用于丢弃换 KEY 前发出的在途查询结果
 	inv func() // 查询完成后的重绘回调（run 装配时注入；离屏测试环境为 nil）
 }
 
-// reset 清空缓存（KEY 变更后调用，全部 IP 按新 KEY 重查）
+// reset 清空缓存并换一代（KEY 变更后调用，全部 IP 按新 KEY 重查）。
+// 自增 gen 让换 KEY 前已经在飞的请求回来时写不进新缓存，避免旧 KEY 的结果混进来。
 func (g *geoCache) reset() {
 	g.mu.Lock()
 	g.m = map[string]string{}
+	g.gen++
 	g.mu.Unlock()
 }
 
@@ -94,6 +97,7 @@ func (g *geoCache) ensure(ip, key string) {
 		g.m = map[string]string{}
 	}
 	_, ok := g.m[ip]
+	gen := g.gen
 	if !ok && key != "" {
 		g.m[ip] = "" // 占位：与「无结果」同渲染为「未知」，见上
 	}
@@ -104,7 +108,9 @@ func (g *geoCache) ensure(ip, key string) {
 	go func() {
 		loc := geoQuery(key, ip)
 		g.mu.Lock()
-		g.m[ip] = loc
+		if g.gen == gen { // 换过 KEY：旧请求的结果直接丢弃
+			g.m[ip] = loc
+		}
 		g.mu.Unlock()
 		if g.inv != nil {
 			g.inv()

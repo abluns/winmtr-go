@@ -62,9 +62,9 @@ func writeConfig(path string, kv map[string]string) error {
 	}
 	sort.Strings(keys)
 	var b strings.Builder
-	b.WriteString("# WinMTR-Go 配置文件（程序自动生成，可手工编辑；缺失或非法的项回退默认值）\r\n")
+	b.WriteString("# WinMTR-Go 配置文件（程序自动生成，可手工编辑；缺失或非法的项回退默认值）\n")
 	for _, k := range keys {
-		fmt.Fprintf(&b, "%s = %s\r\n", k, kv[k])
+		fmt.Fprintf(&b, "%s = %s\n", k, kv[k])
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
@@ -84,14 +84,14 @@ func (u *ui) loadConfig() {
 	if v, err := strconv.Atoi(kv["size"]); err == nil && v >= 1 && v <= 1024 {
 		c.Size = v
 	}
-	if v, err := strconv.Atoi(kv["max_rows"]); err == nil && v >= 1 && v <= 128 {
+	if v, err := strconv.Atoi(kv["max_rows"]); err == nil && v >= 1 && v <= maxHops {
 		c.MaxRows = v
 	}
 	if v := kv["resolve"]; v == "0" || v == "1" {
 		c.Resolve = v == "1"
 	}
 	u.engine.SetConfig(c)
-	u.geoKey = kv["geo_key"]
+	u.geoKey = strings.TrimSpace(kv["geo_key"])
 }
 
 // saveConfig 保存选项时全量落盘。cfgPath 为空（解析失败或离屏测试环境）时跳过。

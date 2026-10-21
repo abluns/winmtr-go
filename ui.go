@@ -1,8 +1,7 @@
 //go:build windows
 
-// 界面层（Gio 自绘）：配色、尺寸与交互沿用原 WebView2 版 static/index.html 的设计
-// （该文件已随主线切换移除，历史版本可从 git 历史查阅）。
-// 无边框自绘标题栏、丢包率胶囊、选项对话框、复制/导出/toast。
+// 界面层（Gio 自绘）：配色、尺寸与交互设计；无边框自绘标题栏、丢包率胶囊、
+// 选项对话框、复制/导出/toast。
 package main
 
 import (
@@ -28,40 +27,39 @@ import (
 	"gioui.org/widget/material"
 )
 
-// —— 配色（对齐 static/index.html 的 CSS 变量）——
+// 配色
 var (
-	colBg       = color.NRGBA{R: 0xf3, G: 0xf5, B: 0xfa, A: 0xff} // --bg
-	colPanel    = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff} // rgba(255,255,255,.78) 合成近似
-	colText     = color.NRGBA{R: 0x1e, G: 0x26, B: 0x35, A: 0xff} // --text
-	colDim      = color.NRGBA{R: 0x68, G: 0x73, B: 0x8a, A: 0xff} // --dim
-	colAccent   = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0xff} // --accent
-	colNum      = color.NRGBA{R: 0x43, G: 0x50, B: 0x6b, A: 0xff} // .num
-	colOk       = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0xff} // --ok
-	colWarn     = color.NRGBA{R: 0xc0, G: 0x7c, B: 0x08, A: 0xff} // --warn
-	colBad      = color.NRGBA{R: 0xd4, G: 0x3a, B: 0x5e, A: 0xff} // --bad
-	colOkBg     = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0x1a} // rgba(13,158,95,.10)
-	colWarnBg   = color.NRGBA{R: 0xc0, G: 0x7c, B: 0x08, A: 0x1a} // rgba(192,124,8,.10)
-	colBadBg    = color.NRGBA{R: 0xd4, G: 0x3a, B: 0x5e, A: 0x1a} // rgba(212,58,94,.10)
-	colLine     = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x14} // rgba(15,23,42,.08) 卡片描边
-	colRowLine  = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x0d} // rgba(15,23,42,.05) 行分隔线
-	colThBg     = color.NRGBA{R: 0xf8, G: 0xfa, B: 0xfd, A: 0xff} // th 底色
-	colRowHover = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0x0d} // tr:hover td
-	colBtnLine  = color.NRGBA{R: 0xd7, G: 0xdc, B: 0xe6, A: 0xff} // button 边框
-	colBtnLineH = color.NRGBA{R: 0xb9, G: 0xc2, B: 0xd4, A: 0xff} // button:hover 边框
-	colPillBg   = color.NRGBA{R: 0xf5, G: 0xf7, B: 0xfb, A: 0xff} // .pill 底（panel 合成后）
-	colDotOff   = color.NRGBA{R: 0xb3, G: 0xba, B: 0xcc, A: 0xff} // .dot
-	colDotOn    = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0xff} // .dot.on
-	colDotHalo  = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0x24} // .dot.on 光晕
-	colWbtnHov  = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x12} // .wbtn:hover
-	colCloseHov = color.NRGBA{R: 0xe8, G: 0x11, B: 0x23, A: 0xff} // .wbtn.close:hover
-	colFocusRg  = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0x1f} // input:focus 光环
-	colScrim    = color.NRGBA{R: 0x1e, G: 0x26, B: 0x35, A: 0x59} // .overlay
-	colTipBg    = color.NRGBA{R: 0x1e, G: 0x26, B: 0x35, A: 0xf2} // 悬停提示底（深色小卡片）
-	colFootBg   = color.NRGBA{R: 0xfa, G: 0xfb, B: 0xfd, A: 0xff} // .dialog .foot
-	// colScroll / colScrollHv 滚动指示条。alpha 比 CSS 里的等价写法（rgba(15,23,42,.2)）
-	// 大一截：Gio 的 color.NRGBA 是 sRGB 值，但混合发生在线性空间，.20 出屏是 sRGB 231
-	// （实测），肉眼几乎看不见。这里按「出屏 ≈ sRGB 210 / hover 150」反推，与 web 版
-	// Chromium 经典滚动条拇指（约 204 / hover 140）基本对齐。
+	colBg       = color.NRGBA{R: 0xf3, G: 0xf5, B: 0xfa, A: 0xff} // 窗口底色
+	colPanel    = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff} // 卡片/输入框底色
+	colText     = color.NRGBA{R: 0x1e, G: 0x26, B: 0x35, A: 0xff} // 主文字
+	colDim      = color.NRGBA{R: 0x68, G: 0x73, B: 0x8a, A: 0xff} // 次要文字
+	colAccent   = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0xff} // 主色
+	colNum      = color.NRGBA{R: 0x43, G: 0x50, B: 0x6b, A: 0xff} // 数值列文字
+	colOk       = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0xff} // 正常/低丢包
+	colWarn     = color.NRGBA{R: 0xc0, G: 0x7c, B: 0x08, A: 0xff} // 警告/中等丢包
+	colBad      = color.NRGBA{R: 0xd4, G: 0x3a, B: 0x5e, A: 0xff} // 异常/高丢包
+	colOkBg     = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0x1a} // 正常徽标底
+	colWarnBg   = color.NRGBA{R: 0xc0, G: 0x7c, B: 0x08, A: 0x1a} // 警告徽标底
+	colBadBg    = color.NRGBA{R: 0xd4, G: 0x3a, B: 0x5e, A: 0x1a} // 异常徽标底
+	colLine     = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x14} // 卡片描边
+	colRowLine  = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x0d} // 行分隔线
+	colThBg     = color.NRGBA{R: 0xf8, G: 0xfa, B: 0xfd, A: 0xff} // 表头底色
+	colRowHover = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0x0d} // 数据行悬停底色
+	colBtnLine  = color.NRGBA{R: 0xd7, G: 0xdc, B: 0xe6, A: 0xff} // 按钮边框
+	colBtnLineH = color.NRGBA{R: 0xb9, G: 0xc2, B: 0xd4, A: 0xff} // 按钮悬停边框
+	colPillBg   = color.NRGBA{R: 0xf5, G: 0xf7, B: 0xfb, A: 0xff} // 状态胶囊底色
+	colDotOff   = color.NRGBA{R: 0xb3, G: 0xba, B: 0xcc, A: 0xff} // 停止状态圆点
+	colDotOn    = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0xff} // 运行状态圆点
+	colDotHalo  = color.NRGBA{R: 0x0d, G: 0x9e, B: 0x5f, A: 0x24} // 运行状态圆点光晕
+	colWbtnHov  = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x12} // 窗口按钮悬停底
+	colCloseHov = color.NRGBA{R: 0xe8, G: 0x11, B: 0x23, A: 0xff} // 关闭按钮悬停底
+	colFocusRg  = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0x1f} // 输入框聚焦光环
+	colScrim    = color.NRGBA{R: 0x1e, G: 0x26, B: 0x35, A: 0x59} // 对话框遮罩
+	colTipBg    = color.NRGBA{R: 0x1e, G: 0x26, B: 0x35, A: 0xf2} // 悬停提示底
+	colFootBg   = color.NRGBA{R: 0xfa, G: 0xfb, B: 0xfd, A: 0xff} // 对话框页脚底色
+	// colScroll / colScrollHv 滚动指示条。alpha 比直觉值大一截：Gio 的 color.NRGBA
+	// 是 sRGB 值，混合却发生在线性空间，.20 出屏接近 sRGB 231，肉眼几乎看不见。
+	// 这里按「出屏 ≈ sRGB 210 / hover 150」反推。
 	colScroll   = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0x5b} // 出屏 ≈ sRGB 210
 	colScrollHv = color.NRGBA{R: 0x0f, G: 0x17, B: 0x2a, A: 0xb2} // 出屏 ≈ sRGB 150
 	// colOnDark 深色 / 渐变底上的前景色：主按钮文字、关闭按钮 hover 图标。
@@ -80,8 +78,7 @@ var (
 var colWDef = [10]int{44, hostMinW, 80, 84, 56, 56, 78, 78, 78, 78}
 
 const (
-	// titleBarH 标题栏高度。web 版 header 是 54px，但它带 margin-bottom:-10px 抵消
-	// .wrap 的 10px gap，实际只占 54。这里同样不留尾部间距（见 screen）。
+	// titleBarH 标题栏高度。标题栏与下方控制卡之间不留尾部间距（见 screen）。
 	//
 	// 取 48：内容只有 18dp 的 LOGO 与 25dp 的状态胶囊，54 会让上下各留出十几像素的
 	// 空带；44 又偏紧（用户反馈「矮太多」）。48 在 25dp 胶囊上下各留 11.5dp，与右侧
@@ -95,16 +92,14 @@ const (
 	// 内边距，即 material.ScrollbarStyle.Width() 的默认值。末列与表头最后一格本就有
 	// 10dp 右内边距，指示条正好落在这条空白里，不压文字、也不必从内容里扣宽度。
 	scrollbarThick = 10 // dp
-	// hostMinW 主机名列的默认宽度（dp），也是表格最小内容宽的来源：固定列合计 552
-	// 加上它得 672。**两版列宽模型已统一**（2026-10-16）：web 版也改成
-	// table{table-layout:fixed} + colgroup 定宽、主机名列同样吸收卡片余量、同样可拖
-	// 表头边界改宽，默认值就是这里这 9 个数的像素版本（见 memory/web-table.md）。
+	// hostMinW 主机名列的默认宽度（dp），也是表格最小内容宽的来源：固定列合计 632
+	// 加上它得 752。主机名列与其它列一样可拖表头边界改宽，默认值就是这里这 9 个数。
 	hostMinW = 120 // dp
 
-	// hostCol 主机名列的索引。它是「剩余空间吸收列」：本帧实际宽度由 colWidths 算成
-	// max(用户拖拽后的宽度, 视口宽 − 其它列合计) —— 窗口比表格宽时它吃掉余量、表格
-	// 始终铺满卡片（对齐 web 版 table{width:100%}），窗口更窄时按设定值兜底、差额
-	// 交给横向滚动条。
+	// hostCol 主机名列的索引。它只在所有列都保持默认值时充当「剩余空间吸收列」：
+	// 本帧实际宽度由 colWidths 算成 max(默认宽, 视口宽 − 其它列合计)，窗口比表格宽
+	// 时吃掉余量、表格铺满卡片。用户一旦拖过任意一列，各列就按设定值渲染，余量留在
+	// 右侧或交给横向滚动条，避免拖动右侧列时主机名列反向变宽。
 	hostCol = 1
 
 	// colHandleW 表头列宽拖拽命中带的宽度（dp），以列边界为中心左右各半。
@@ -122,6 +117,7 @@ func (u *ui) layout(gtx layout.Context) {
 	u.tipText = ""
 	layout.Stack{}.Layout(gtx,
 		layout.Stacked(u.focusCatcher),
+		layout.Stacked(u.escapeCatcher),
 		layout.Stacked(u.screen),
 		layout.Stacked(u.tooltipLayer),
 		layout.Stacked(u.toastLayer),
@@ -129,7 +125,25 @@ func (u *ui) layout(gtx layout.Context) {
 	)
 }
 
-// focusCatcher 全窗「按下即失焦」兜底，对齐 web 版点击非输入区域即失焦的行为。
+// escapeCatcher 全局 Esc：关闭当前对话框。
+//
+// 遮罩被有意设计成「点不关」，对话框在极端尺寸下（最小窗口 + 大字号）可能把
+// 页脚按钮挤出视口，Esc 是最后一条退路。key.Filter 不设 Focus 时按 Gio 文档
+// 匹配任意焦点状态的按键（io/key/key.go:17-20），因此无控件聚焦时也能收到。
+func (u *ui) escapeCatcher(gtx layout.Context) layout.Dimensions {
+	for {
+		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+		if !ok {
+			break
+		}
+		if ke, ok := ev.(key.Event); ok && ke.State == key.Press {
+			u.opts.open, u.lic.open = false, false
+		}
+	}
+	return layout.Dimensions{Size: gtx.Constraints.Max}
+}
+
+// focusCatcher 全窗「按下即失焦」兜底：点非输入区域即让输入框失焦。
 //
 // 只旁听按下、不参与命中竞争（PassOp 放行、且不裁剪区域，故命中恒成立）：任何按下
 // 先清除焦点；若按下的正是某个输入框，该编辑器会在同一帧稍后执行
@@ -155,12 +169,11 @@ func (u *ui) focusCatcher(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{}
 }
 
-// screen 主内容：标题栏 / 控制卡 / 表格卡 / 页脚（间距 10dp，同 web 版 gap:10px）
+// screen 主内容：标题栏 / 控制卡 / 表格卡 / 页脚（各区间距 10dp）
 func (u *ui) screen(gtx layout.Context) layout.Dimensions {
 	drawBackground(gtx)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		// 标题栏与控制卡之间不留间距：web 版 header 的 margin-bottom:-10px 正好抵消
-		// .wrap 的 gap，两者是紧贴的。
+		// 标题栏与控制卡紧贴，中间不留间距（标题栏自身已按 titleBarH 排布）。
 		layout.Rigid(u.titleBar),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return hpad(gtx, u.controlCard) }),
 		layout.Rigid(vgap(10)),
@@ -170,7 +183,7 @@ func (u *ui) screen(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// drawBackground 底色 + 右上蓝光、左下绿光（web 版 radial-gradient 的线性近似）
+// drawBackground 底色 + 右上蓝光、左下绿光（用线性渐变近似径向光效）
 func drawBackground(gtx layout.Context) {
 	sz := gtx.Constraints.Max
 	defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
@@ -200,8 +213,7 @@ func (u *ui) titleBar(gtx layout.Context) layout.Dimensions {
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			dims := u.titleLeft(gtx)
 			// 拖动区铺满整条标题栏。dims 只取内容的自然宽度，高度这里直接钉成 h：
-			// 拖动矩形若跟着内容尺寸走，标题栏上下就会各留一条拖不动的死带，
-			// 对齐 web 版 header 里 height:100% 的 .wbtn / #titlebar 整行可拖。
+			// 拖动矩形若跟着内容尺寸走，标题栏上下就会各留一条拖不动的死带。
 			// 对话框弹出时禁用拖动，避免遮罩区仍被判定为标题栏。
 			rect := image.Pt(dims.Size.X, h)
 			if !u.opts.open && !u.lic.open {
@@ -249,7 +261,7 @@ func (u *ui) titleLeft(gtx layout.Context) layout.Dimensions {
 	}
 	call.Add(gtx.Ops)
 	// 返回整条高度，而不是内容的自然高度：调用方（titleBar）拿它当裁剪框与拖动区
-	// 尺寸，必须满高才对得上 web 版 header 整行可拖。
+	// 尺寸，必须满高才能让整行标题栏都可拖动。
 	return layout.Dimensions{Size: image.Pt(w, h)}
 }
 
@@ -284,7 +296,7 @@ func (u *ui) titleText(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// statusPill 状态胶囊（右侧），对齐 web 版 .pill
+// statusPill 状态胶囊（右侧）
 func (u *ui) statusPill(gtx layout.Context) layout.Dimensions {
 	on := u.snap.running
 	txt := "已停止"
@@ -297,17 +309,24 @@ func (u *ui) statusPill(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.statusDot(gtx, on) }),
 					layout.Rigid(hgap(7)),
-					layout.Rigid(lbl(u.th, txt, 12, colDim, font.Normal)),
+					// 单行省略：窗口变窄时 Flex 只给剩余宽度，不限制行数会折成多行
+					// 把标题栏撑高、压住表格（等宽字体下尤其明显）。
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Label(u.th, unit.Sp(12), txt)
+						l.Color, l.MaxLines = colDim, 1
+						return l.Layout(gtx)
+					}),
 				)
 			})
 	})
 }
 
-// statusDot 状态圆点：运行中叠加呼吸光晕（对齐 web 版 @keyframes pulse，1.6s）
+// statusDot 状态圆点：运行中且有焦点时叠加呼吸光晕（1.6s 一个周期）。
+// 失焦（含最小化）后停止动画，避免后台窗口为了一个圆点持续 25fps 整窗重绘。
 func (u *ui) statusDot(gtx layout.Context, on bool) layout.Dimensions {
 	box := gtx.Dp(15)
 	d := gtx.Dp(8)
-	if on {
+	if on && u.focused {
 		phase := float64(gtx.Now.UnixNano()%1_600_000_000) / 1.6e9
 		r := d + 2*gtx.Dp(unit.Dp(float32(4+3*(1-math.Abs(2*phase-1))))) // 光晕直径 8→22dp
 		halo := image.Rectangle{Min: image.Pt((box-r)/2, (box-r)/2), Max: image.Pt((box+r)/2, (box+r)/2)}
@@ -355,7 +374,7 @@ func (u *ui) winButton(btn *widget.Clickable, kind string, maximized bool, act f
 			}
 			c := colDim
 			if close && btn.Hovered() {
-				c = colOnDark // 红底上的图标（web 版 .wbtn.close:hover 的 color:#fff）
+				c = colOnDark // 红底上的白色图标
 			}
 			gtx.Constraints.Min = image.Pt(w, h)
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -447,7 +466,7 @@ func (u *ui) controlCard(gtx layout.Context) layout.Dimensions {
 
 // hostInput 目标输入框：白底 1px 描边，聚焦时描边转主色并叠加 3dp 光环
 func (u *ui) hostInput(gtx layout.Context) layout.Dimensions {
-	// 回车提交（同 web 版 Enter 触发开始/停止）
+	// 回车提交：触发开始/停止
 	for {
 		ev, ok := u.host.Update(gtx)
 		if !ok {
@@ -536,6 +555,11 @@ func (u *ui) hostHitLayer(gtx layout.Context) layout.Dimensions {
 func (u *ui) primaryButton(gtx layout.Context, btn *widget.Clickable, txt string, danger bool, act func()) layout.Dimensions {
 	if btn.Clicked(gtx) && act != nil {
 		act()
+		// 动作可能关闭对话框或改布局。关闭时本帧的 dialogLayer 已经按旧状态
+		// 画过了，不排下一帧就会停在旧画面上，直到鼠标移动或快照刷新。
+		// 这里用 InvalidateCmd 而不是 Window.Invalidate：后者有 mayInvalidate
+		// 节流，帧内调用可能被吞掉；InvalidateCmd 由输入路由直接排下一帧。
+		gtx.Execute(op.InvalidateCmd{})
 	}
 	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		c1 := color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0xff}
@@ -544,7 +568,7 @@ func (u *ui) primaryButton(gtx layout.Context, btn *widget.Clickable, txt string
 			c1 = color.NRGBA{R: 0xe3, G: 0x4d, B: 0x6f, A: 0xff}
 			c2 = color.NRGBA{R: 0xc2, G: 0x26, B: 0x4d, A: 0xff}
 		}
-		if btn.Hovered() { // 同 web 版 filter:brightness(1.08)
+		if btn.Hovered() { // 悬停提亮 8%（同 brighten）
 			c1, c2 = brighten(c1), brighten(c2)
 		}
 		return gradPanel(gtx, gtx.Dp(8), c1, c2, func(gtx layout.Context) layout.Dimensions {
@@ -557,6 +581,8 @@ func (u *ui) primaryButton(gtx layout.Context, btn *widget.Clickable, txt string
 func (u *ui) lineButton(gtx layout.Context, btn *widget.Clickable, txt string, act func()) layout.Dimensions {
 	if btn.Clicked(gtx) && act != nil {
 		act()
+		// 同 primaryButton：关闭对话框等动作要立刻请求下一帧，否则会停在旧画面上。
+		gtx.Execute(op.InvalidateCmd{})
 	}
 	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		border, bg := colBtnLine, colPanel
@@ -569,14 +595,12 @@ func (u *ui) lineButton(gtx layout.Context, btn *widget.Clickable, txt string, a
 	})
 }
 
-// —— 表格区（双向滚动）——
+// 表格区（双向滚动）
 //
-// web 版是「一层 .tablewrap{overflow:auto} 装整张表」，两条滚动条因此都长在
-// scrollport（可视区）的边缘：竖的在卡片内右缘、横的在内下缘，且不随内容偏移移动
-// —— CSS 里 scrollbar 属于 scrollport、不属于内容。表头则由
-// th{position:sticky;top:0} 纵向钉住、横向仍随数据行滑动。
-// 这里用同一套结构复刻：表头与数据行是兄弟节点、整体被横向平移，纵向滚动只作用于
-// 数据行列表（等价于 sticky 的「纵向不动、横向跟走」）。
+// 两条滚动条都长在可视区边缘：竖的在卡片内右缘、横的在内下缘，且不随内容偏移
+// 移动。表头纵向钉住、横向仍随数据行滑动。
+// 这里用同一套结构：表头与数据行是兄弟节点、整体被横向平移，纵向滚动只作用于
+// 数据行列表（即「纵向不动、横向跟走」）。
 //
 // 两条滚动条各自持有一个 widget.Scrollbar（点击轨道 / 拖动指示条），叠加画在视口
 // 边缘。风格是细指示条，不是 Windows 经典滚动条（箭头 + 灰色轨道）—— 沿用界面
@@ -591,7 +615,8 @@ func (u *ui) tableCard(gtx layout.Context) layout.Dimensions {
 			return layout.Dimensions{Size: vp}
 		}
 		// 本帧列宽先算好放在 u.colPx 上：表头与数据行共用同一份，两行才严格对齐。
-		// 合计必然 ≥ 视口宽（主机名列负责吸收余量），窄于视口时才出横向滚动条。
+		// 未手动改过列宽时合计 ≥ 视口宽（主机名列吸收余量）；手动改过则按设定值，
+		// 宽于视口才出横向滚动条。
 		u.colPx = u.colWidths(gtx, vp.X)
 		contentW := 0
 		for _, cw := range u.colPx {
@@ -707,29 +732,35 @@ func (u *ui) listRowOffset(gtx layout.Context) int {
 
 // colWidths 算出本帧各列的实际宽度（像素）。
 //
-// 每列先取「用户拖拽后的宽度，没有就用默认 colWDef」，主机名列最后把卡片余量全部
-// 吃掉：窗口比表格宽时表格仍铺满卡片、右侧不留空隙；窗口更窄时保持设定值，差额交给
-// 横向滚动条（见 tableCard 的 contentW / needH）。
+// 每列先取「用户拖拽后的宽度，没有就用默认 colWDef」。只有所有列都还是默认值时，
+// 主机名列才吸收卡片余量：窗口比表格宽时表格铺满卡片、右侧不留空隙。
+// 一旦用户拖过任意一列，各列就按设定值渲染 —— 加宽时差额交给横向滚动条，缩窄时
+// 余量留在右侧。否则拖右侧列时余量会反向灌进主机名列，把被拖的列边界钉住不动，
+// 看起来倒像是「主机名列在自动变宽」。
 func (u *ui) colWidths(gtx layout.Context, vpW int) [10]int {
 	var w [10]int
 	fixed := 0
+	auto := true
 	for i := range w {
 		dp := colWDef[i]
 		if u.colW[i] > 0 {
 			dp = u.colW[i]
+			auto = false
 		}
 		w[i] = gtx.Dp(unit.Dp(dp))
 		if i != hostCol {
 			fixed += w[i]
 		}
 	}
-	if slack := vpW - fixed - w[hostCol]; slack > 0 {
-		w[hostCol] += slack
+	if auto {
+		if slack := vpW - fixed - w[hostCol]; slack > 0 {
+			w[hostCol] += slack
+		}
 	}
 	return w
 }
 
-// colDividers 画出各列之间的竖向分隔线（对齐 web 版表格的纵向网格线）。
+// colDividers 画出各列之间的竖向分隔线。
 //
 // x 取各列宽度的前缀和，也就是落在两列各 10dp 内边距之间的空白里，不压文字。
 // 末列右缘不画：卡片自身已有 1px 描边，再叠一条会变成双线。
@@ -775,9 +806,7 @@ func (u *ui) tableHeader(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y, gtx.Constraints.Max.Y = gtx.Dp(headH), gtx.Dp(headH)
 			dims := layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				// web 版 th 为 11.5px/500 常规字体（仅 th.num 右对齐，字体仍是 sans-serif）。
-				// 序号列在 web 版是 th 左 / td 右，两行错开；这里统一为右对齐，
-				// 让表头与下方数据在同一列内严格齐平。
+				// 表头统一右对齐（包括序号列），让表头与下方数据在同一列内严格齐平。
 				return cols(gtx, u.colPx, [10]layout.Widget{
 					rightCell(headText(u.th, "序号", colDim)),
 					leftCell(headText(u.th, "主机名", colDim)),
@@ -871,7 +900,7 @@ func (u *ui) colHandle(gtx layout.Context, i, x int) {
 	area.Pop()
 }
 
-// tableRow 数据行：hover 高亮 + 底部 1px 分隔线（隔行底色按 web 版无，仅 hover）
+// tableRow 数据行：hover 高亮 + 底部 1px 分隔线（无隔行底色，仅 hover）
 func (u *ui) tableRow(gtx layout.Context, i int) layout.Dimensions {
 	r := u.snap.rows[i]
 	btn := &u.hover[i%maxHops]
@@ -903,8 +932,7 @@ func (u *ui) tableRow(gtx layout.Context, i int) layout.Dimensions {
 				// 矮 1px 却要下沉 3px 才能对齐基线，实际占到 22px，超出块高 19px，
 				// 底边会被裁掉一条。这里回填整行高度当裁剪框，问题消失。
 				//
-				// 顺带把命中区从「内容那 19px」扩到整行 32px，对齐 web 版
-				// tr:hover 覆盖整行，行的上下留白也能触发高亮。
+				// 顺带把命中区从「内容那 19px」扩到整行 32px，行的上下留白也能触发高亮。
 				macro := op.Record(gtx.Ops)
 				dims := cols(gtx, u.colPx, [10]layout.Widget{
 					rightCell(numText(u.th, strconv.Itoa(r.No), 12.2, colNum)),
@@ -949,8 +977,8 @@ func (u *ui) hostCell(r Row, i int) layout.Widget {
 		}
 		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			avail := gtx.Constraints.Max.X
-			dims, overflow := u.hostText(gtx, r, avail)
-			if overflow && btn.Hovered() {
+			dims, overflow := u.hostText(gtx, r, avail, btn.Hovered())
+			if overflow {
 				u.tipText = hostFull(r)
 			}
 			return dims
@@ -958,8 +986,10 @@ func (u *ui) hostCell(r Row, i int) layout.Widget {
 	}
 }
 
-// hostText 绘制主机名单元格，并报告文字是否超出可用宽度（超出即被裁，需要悬停提示）
-func (u *ui) hostText(gtx layout.Context, r Row, avail int) (layout.Dimensions, bool) {
+// hostText 绘制主机名单元格，并报告文字是否超出可用宽度（超出即被裁，需要悬停提示）。
+// measure 为 false（鼠标不在本格）时跳过自然宽测量：悬停提示用不上，测量却要为每行
+// 多排两次文字，整表每帧白做一倍文字布局。
+func (u *ui) hostText(gtx layout.Context, r Row, avail int, measure bool) (layout.Dimensions, bool) {
 	if r.IP == "" {
 		name := r.Err
 		if name == "" {
@@ -968,18 +998,20 @@ func (u *ui) hostText(gtx layout.Context, r Row, avail int) (layout.Dimensions, 
 		l := material.Label(u.th, unit.Sp(13), name)
 		l.Color, l.Font.Style, l.MaxLines = colDim, font.Italic, 1
 		dims := l.Layout(gtx)
-		return dims, u.textWidth(gtx, name, 13, font.Font{Style: font.Italic}) > avail
+		overflow := measure && u.textWidth(gtx, name, 13, font.Font{Style: font.Italic}) > avail
+		return dims, overflow
 	}
 	if r.Name == "" {
 		l := material.Label(u.th, unit.Sp(13), r.IP)
 		l.Color, l.Font.Weight, l.MaxLines = colText, font.SemiBold, 1
 		dims := l.Layout(gtx)
-		return dims, u.textWidth(gtx, r.IP, 13, font.Font{Weight: font.SemiBold}) > avail
+		overflow := measure && u.textWidth(gtx, r.IP, 13, font.Font{Weight: font.SemiBold}) > avail
+		return dims, overflow
 	}
 	// 域名（雅黑 13sp）与 IP（Consolas 11.5sp）字体、字号都不同，两套
 	// ascent/descent 也不一样。Middle 是「按各自盒高居中」，两者的基线必然
-	// 错开（实测差约 3px）；Baseline 才是按基线对齐，对齐 web 版同一行内两个
-	// inline 元素共享基线的行为。
+	// 错开（实测差约 3px）；Baseline 才是按基线对齐，同一行内两个不同字体的
+	// 文本共享基线。
 	dims := layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			l := material.Label(u.th, unit.Sp(13), r.Name)
@@ -993,9 +1025,13 @@ func (u *ui) hostText(gtx layout.Context, r Row, avail int) (layout.Dimensions, 
 			return l.Layout(gtx)
 		}),
 	)
-	w := u.textWidth(gtx, r.Name, 13, font.Font{Weight: font.SemiBold}) +
-		gtx.Dp(5) + u.textWidth(gtx, r.IP, 11.5, font.Font{Typeface: "Consolas"})
-	return dims, w > avail
+	overflow := false
+	if measure {
+		w := u.textWidth(gtx, r.Name, 13, font.Font{Weight: font.SemiBold}) +
+			gtx.Dp(5) + u.textWidth(gtx, r.IP, 11.5, font.Font{Typeface: "Consolas"})
+		overflow = w > avail
+	}
+	return dims, overflow
 }
 
 // hostFull 主机名的完整文本（悬停提示与复制/导出的 TSV 共用同一口径）
@@ -1028,7 +1064,7 @@ func (u *ui) geoCell(r Row, i int) layout.Widget {
 			l := material.Label(u.th, unit.Sp(12), txt)
 			l.Color, l.MaxLines = colText, 1
 			dims := l.Layout(gtx)
-			if u.textWidth(gtx, txt, 12, font.Font{}) > avail && btn.Hovered() {
+			if btn.Hovered() && u.textWidth(gtx, txt, 12, font.Font{}) > avail {
 				u.tipText = txt
 			}
 			return dims
@@ -1051,18 +1087,15 @@ func (u *ui) textWidth(gtx layout.Context, txt string, size unit.Sp, fnt font.Fo
 	return dims.Size.X
 }
 
-// lossBadge 丢包率胶囊：min-width 58dp、圆角 6、三档配色（同 web 版 .badge/lossClass）
+// lossBadge 丢包率胶囊：min-width 58dp、圆角 6、三档配色
 func (u *ui) lossBadge(loss float64) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		txt := strconv.FormatFloat(loss, 'f', 2, 64) + "%"
 		fg, bg := colOk, colOkBg
-		switch {
-		case loss <= 5:
-			fg, bg = colOk, colOkBg
-		case loss <= 25:
-			fg, bg = colWarn, colWarnBg
-		default:
+		if loss > 25 {
 			fg, bg = colBad, colBadBg
+		} else if loss > 5 {
+			fg, bg = colWarn, colWarnBg
 		}
 		// 文本按自身自然宽度测量：父级传入的是窄列约束，直接沿用会让 "100.00%" 折行撑高胶囊
 		gtx.Constraints = layout.Constraints{
@@ -1091,7 +1124,7 @@ func (u *ui) lossBadge(loss float64) layout.Widget {
 	}
 }
 
-// emptyRow 无数据占位（同 web 版 .empty）
+// emptyRow 无数据占位
 func (u *ui) emptyRow(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints.Min = gtx.Constraints.Max
 	return layout.Center.Layout(gtx, lbl(u.th, "输入目标主机，点击「开始」进行探测", 13, colDim, font.Normal))
@@ -1115,7 +1148,7 @@ func (u *ui) footer(gtx layout.Context) layout.Dimensions {
 						macro := op.Record(gtx.Ops)
 						dims := lbl(u.th, "abluns", 11, colAccent, font.Normal)(gtx)
 						call := macro.Stop()
-						if u.btnLink.Hovered() { // 同 web 版 hover 下划线
+						if u.btnLink.Hovered() { // 悬停时显示下划线
 							paint.FillShape(gtx.Ops, colAccent,
 								clip.Rect{Min: image.Pt(0, dims.Size.Y-1), Max: image.Pt(dims.Size.X, dims.Size.Y)}.Op())
 						}
@@ -1153,7 +1186,7 @@ func (u *ui) dialogLayer(gtx layout.Context) layout.Dimensions {
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 			// Stack 会把 Stacked 子项的 Constraints.Min 清零，而 widget.Clickable 以
 			// Constraints.Min 作为自身裁剪范围——不显式铺满就会得到一个空裁剪框，
-			// 遮罩既画不出来、也点不到。这里强制撑满整窗（同 web 版 .overlay inset:0）。
+			// 遮罩既画不出来、也点不到。这里强制撑满整窗。
 			//
 			// 遮罩只挡不关：点击窗内任意位置都不关闭对话框，只有「取消」「关闭」按钮能关。
 			// 仍保留 Clickable 是为了吞掉点击——遮罩本身要是没有指针处理器，
@@ -1168,32 +1201,40 @@ func (u *ui) dialogLayer(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// dialogCard 选项对话框（400dp 宽，同 web 版 .dialog）
+// dialogTitle 对话框标题条：标题文字 + 底部分隔线。
+//
+// 分隔线画在「含内边距的整块」底边，而不是标题文字盒的底边。layout.Background
+// 的背景子项拿到的是内容尺寸（layout/stack.go:137-150），若把 Background 放在
+// Inset 内部，线就紧贴文字下沿，与下方正文的间距全压在 Inset 的 Bottom 上，
+// 视觉上标题与分割线粘在一起（选项、许可证两个弹窗共用此条）。
+func dialogTitle(th *material.Theme, txt string) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		return layout.Background{}.Layout(gtx,
+			func(gtx layout.Context) layout.Dimensions {
+				sz := gtx.Constraints.Min
+				paint.FillShape(gtx.Ops, colLine,
+					clip.Rect{Min: image.Pt(0, sz.Y-1), Max: image.Pt(sz.X, sz.Y)}.Op())
+				return layout.Dimensions{Size: sz}
+			},
+			func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
+					func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(lbl(th, txt, 14.5, colText, font.SemiBold)),
+							layout.Flexed(1, flexSpacer),
+						)
+					})
+			})
+	}
+}
+
+// dialogCard 选项对话框（400dp 宽）
 func (u *ui) dialogCard(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints.Max.X = gtx.Dp(400)
 	return panel(gtx, gtx.Dp(14), colPanel, colLine, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 标题
-				return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
-					func(gtx layout.Context) layout.Dimensions {
-						return layout.Background{}.Layout(gtx,
-							func(gtx layout.Context) layout.Dimensions {
-								sz := gtx.Constraints.Min
-								paint.FillShape(gtx.Ops, colLine,
-									clip.Rect{Min: image.Pt(0, sz.Y-1), Max: image.Pt(sz.X, sz.Y)}.Op())
-								return layout.Dimensions{Size: sz}
-							},
-							// 标题必须撑满宽度：layout.Background 在背景尺寸与内容尺寸
-							// 不一致时会把内容居中，导致标题被推到卡片中间。
-							func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-									layout.Rigid(lbl(u.th, "选项", 14.5, colText, font.SemiBold)),
-									layout.Flexed(1, flexSpacer),
-								)
-							})
-					})
-			}),
+			layout.Rigid(dialogTitle(u.th, "选项")),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 表单
 				return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(16), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
 					func(gtx layout.Context) layout.Dimensions {
@@ -1236,7 +1277,7 @@ func (u *ui) dialogCard(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 									layout.Flexed(1, flexSpacer),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return u.primaryButton(gtx, &u.opts.ok, "好", false, u.applyOptions)
+										return u.primaryButton(gtx, &u.opts.ok, "保存", false, u.applyOptions)
 									}),
 									layout.Rigid(hgap(9)),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1254,33 +1295,27 @@ func (u *ui) dialogCard(gtx layout.Context) layout.Dimensions {
 // 骨架与 dialogCard 同源（panel 圆角描边 / 标题条 / 页脚按钮条）
 func (u *ui) licenseCard(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints.Max.X = gtx.Dp(460)
+	// 卡片限高：按自然高度（约 476dp）居中时，最小窗口 380dp 下卡片上下都会被裁掉，
+	// 页脚「关闭」落到窗口外点不到。正文用 Flexed 吸收差额：窗口够高保持原高度，
+	// 不够高先压协议区，页脚始终留在视口内。
+	maxH := gtx.Dp(476)
+	if lim := gtx.Constraints.Max.Y - 2*gtx.Dp(16); lim < maxH {
+		maxH = max(lim, gtx.Dp(200))
+	}
+	gtx.Constraints.Max.Y = maxH
 	return panel(gtx, gtx.Dp(14), colPanel, colLine, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 标题
-				return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
-					func(gtx layout.Context) layout.Dimensions {
-						return layout.Background{}.Layout(gtx,
-							func(gtx layout.Context) layout.Dimensions {
-								sz := gtx.Constraints.Min
-								paint.FillShape(gtx.Ops, colLine,
-									clip.Rect{Min: image.Pt(0, sz.Y-1), Max: image.Pt(sz.X, sz.Y)}.Op())
-								return layout.Dimensions{Size: sz}
-							},
-							func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-									layout.Rigid(lbl(u.th, "许可证", 14.5, colText, font.SemiBold)),
-									layout.Flexed(1, flexSpacer),
-								)
-							})
-					})
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { // 协议全文
+			layout.Rigid(dialogTitle(u.th, "许可证")),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { // 协议全文
 				return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx,
 					func(gtx layout.Context) layout.Dimensions {
-						// 限高滚动：List 高度 = min(全文高, 340dp)，超出部分滚动浏览
-						gtx.Constraints.Max.Y = gtx.Dp(340)
-						return u.lic.list.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+						// material.List 自带可见滚动条：正文远超一屏时，
+						// 只靠滚轮没有任何可滚动提示（标题与正文都无滚动条）。
+						lst := material.List(u.th, &u.lic.list)
+						lst.Indicator.Color, lst.Indicator.HoverColor = colScroll, colScrollHv
+						lst.Indicator.MajorMinLen = unit.Dp(24)
+						return lst.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
 							return lbl(u.th, licenseText, 12, colText, font.Normal)(gtx)
 						})
 					})
@@ -1311,7 +1346,7 @@ func (u *ui) licenseCard(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// optLabel 选项对话框的定宽标签（同 web 版 .frow label 的 width:134px）。
+// optLabel 选项对话框的定宽标签（134dp）。
 // 必须回填固定宽度，否则 Flex 按文字自然宽分配，各行的输入框起点会参差不齐。
 func optLabel(th *material.Theme, txt string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
@@ -1448,7 +1483,7 @@ func (u *ui) tooltipLayer(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{Size: sz}
 }
 
-// toastLayer 底部居中提示条（同 web 版 .toast）
+// toastLayer 底部居中提示条
 func (u *ui) toastLayer(gtx layout.Context) layout.Dimensions {
 	if u.toast == "" || time.Now().After(u.toastTill) {
 		return layout.Dimensions{Size: gtx.Constraints.Max}
@@ -1470,7 +1505,7 @@ func (u *ui) toastLayer(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// —— 通用绘制与布局辅助 ——
+// 通用绘制与布局辅助
 
 // panel 先按内容自然尺寸测量，再绘制圆角底与 1px 描边
 func panel(gtx layout.Context, radius int, bg, border color.NRGBA, content layout.Widget) layout.Dimensions {
@@ -1501,7 +1536,7 @@ func panel(gtx layout.Context, radius int, bg, border color.NRGBA, content layou
 	}
 	ist := clip.UniformRRect(inner, max(radius-1, 0)).Push(gtx.Ops)
 	paint.Fill(gtx.Ops, bg)
-	// 内容同样裁剪到内框（同 web 版 .card 的 overflow:hidden）。卡片内的底色元素
+	// 内容同样裁剪到内框。卡片内的底色元素
 	// （表头浅灰、行分隔线、对话框页脚条）都按整卡盒铺开，会把那 1px 描边一并盖住
 	// —— 表现为表头比正文宽 1px、与边框不齐平。
 	call.Add(gtx.Ops)
@@ -1509,7 +1544,7 @@ func panel(gtx layout.Context, radius int, bg, border color.NRGBA, content layou
 	return dims
 }
 
-// gradPanel 渐变底 + 圆角（对齐 web 版 135deg 渐变）
+// gradPanel 渐变底 + 圆角（135° 线性渐变）
 func gradPanel(gtx layout.Context, radius int, c1, c2 color.NRGBA, content layout.Widget) layout.Dimensions {
 	macro := op.Record(gtx.Ops)
 	dims := content(gtx)
@@ -1554,7 +1589,7 @@ func numText(th *material.Theme, txt string, size unit.Sp, c color.NRGBA) layout
 	}
 }
 
-// headText 表头文本：11.5sp/500，常规字体（web 版 th.num 用 sans-serif 而非等宽），单行
+// headText 表头文本：11.5sp/500，常规字体（非等宽），单行
 func headText(th *material.Theme, txt string, c color.NRGBA) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		l := material.Label(th, unit.Sp(11.5), txt)
@@ -1624,12 +1659,12 @@ func vgap(dp unit.Dp) layout.Widget {
 	}
 }
 
-// hpad 页面左右留白（同 web 版 .wrap padding）
+// hpad 页面左右留白
 func hpad(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	return layout.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, w)
 }
 
-// brighten 提亮 8%（同 web 版 filter:brightness(1.08)）
+// brighten 提亮 8%
 func brighten(c color.NRGBA) color.NRGBA {
 	f := func(v uint8) uint8 { return uint8(min(int(float32(v)*1.08+0.5), 255)) }
 	return color.NRGBA{R: f(c.R), G: f(c.G), B: f(c.B), A: c.A}

@@ -177,7 +177,9 @@ func saveFileDialog(owner uintptr, name string) (string, bool) {
 		defer procCoUninitialize.Call()
 	}
 
-	buf := make([]uint16, 260)
+	// 缓冲区给到长路径上限：260 个字符会让深目录下的导出路径被静默截断。
+	// copy 自动截断超长输入，不会越界。
+	buf := make([]uint16, 32768)
 	copy(buf, utf16.Encode([]rune(name)))
 	title, err := syscall.UTF16PtrFromString("导出为")
 	if err != nil {

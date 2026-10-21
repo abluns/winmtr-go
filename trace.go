@@ -19,28 +19,28 @@ import (
 const (
 	maxHops      = 30
 	probeTimeout = time.Second // 单个探测包超时
-	protoICMP    = 1
-	ipflagDF     = 0x02 // IPFLAG_DONT_FRAGMENT，同 WinMTR
+	ipflagDF     = 0x02        // IPFLAG_DONT_FRAGMENT，同 WinMTR
 )
 
 // Config 运行参数，对应 WinMTR「选项」对话框；运行中可改，即时生效
 type Config struct {
-	IntervalMS int  `json:"intervalMs"` // 相邻探测包间隔（毫秒），默认 1000
-	Size       int  `json:"size"`       // Ping大小（字节），默认 64
-	MaxRows    int  `json:"maxRows"`    // 列表中的最大主机数，默认 128
-	Resolve    bool `json:"resolve"`    // 解析名称
+	IntervalMS int  // 相邻探测包间隔（毫秒），默认 1000
+	Size       int  // Ping大小（字节），默认 64
+	MaxRows    int  // 列表中的最大主机数，默认 30（上限即 maxHops）
+	Resolve    bool // 解析名称
 }
 
 // DefaultConfig 返回与 WinMTR 默认值一致的运行参数。
 func DefaultConfig() Config {
-	return Config{IntervalMS: 1000, Size: 64, MaxRows: 128, Resolve: true}
+	return Config{IntervalMS: 1000, Size: 64, MaxRows: maxHops, Resolve: true}
 }
 
-// sanitize 约束到合法范围，避免异常值打爆探测
+// sanitize 约束到合法范围，避免异常值打爆探测。最大主机数不可能超过探测跳数，
+// 上限取 maxHops，免得选项里填 128 却只生效 30 行。
 func (c Config) sanitize() Config {
 	c.IntervalMS = min(max(c.IntervalMS, 100), 10000)
 	c.Size = min(max(c.Size, 1), 1024)
-	c.MaxRows = min(max(c.MaxRows, 1), 128)
+	c.MaxRows = min(max(c.MaxRows, 1), maxHops)
 	return c
 }
 
@@ -51,7 +51,6 @@ const (
 	ipReqTimedOut       = 11010
 	ipTTLExpiredTransit = 11013
 	ipTTLExpiredReassem = 11014
-	ipStatusBaseMax     = 11018
 )
 
 var (
@@ -124,7 +123,6 @@ type icmpReply struct {
 	rtt    time.Duration
 	status uint32 // Windows IP 状态码
 	echo   bool   // status == IP_SUCCESS，目标应答
-	ok     bool   // 是否收到可识别回应
 }
 
 // prober 基于 IP Helper 的 IcmpSendEcho——与 WinMTR（ICMP.DLL）和系统 tracert 完全相同的机制。
@@ -172,7 +170,7 @@ func (pr *prober) probe(ttl int, dest net.IP, payload []byte, timeout time.Durat
 	status := binary.LittleEndian.Uint32(reply[4:8])
 	rtt := time.Duration(binary.LittleEndian.Uint32(reply[8:12])) * time.Millisecond
 	from := append(net.IP(nil), reply[0:4]...)
-	return icmpReply{from: from, rtt: rtt, status: status, echo: status == ipSuccess, ok: true}
+	return icmpReply{from: from, rtt: rtt, status: status, echo: status == ipSuccess}
 }
 
 func pingPayload(size int) []byte {
@@ -197,6 +195,9 @@ type Engine struct {
 	probes  int
 	cfg     Config
 
+	// runID 每轮 Start 自增。worker 记统计、反查主机名、收缩路径前都要比对，
+	// 迟到的（上一轮）worker 因此无法污染新一轮的数据。
+	runID  uint64
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -206,16 +207,38 @@ func NewEngine() *Engine {
 	return &Engine{maxHop: maxHops, done: make(chan struct{}), cfg: DefaultConfig()}
 }
 
+// GetConfig 返回当前运行参数的副本。
 func (e *Engine) GetConfig() Config {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.cfg
 }
 
+// SetConfig 更新运行参数。运行中把「解析名称」由关改开时，对已记录、尚未反查过
+// 的跳补发起一次反查 —— 否则要等路径变化或重启才会出现主机名。
 func (e *Engine) SetConfig(c Config) {
+	type job struct {
+		slot int
+		ip   net.IP
+	}
+
 	e.mu.Lock()
+	wasResolve := e.cfg.Resolve
 	e.cfg = c.sanitize()
+	id := e.runID
+	var jobs []job
+	if e.cfg.Resolve && !wasResolve {
+		for i, h := range e.hops {
+			if h != nil && h.ip != nil && h.hostname == "" {
+				jobs = append(jobs, job{slot: i, ip: h.ip})
+			}
+		}
+	}
 	e.mu.Unlock()
+
+	for _, j := range jobs {
+		go e.resolveHost(id, j.slot, j.ip)
+	}
 }
 
 // Start 开始对 host 的路径探测；已有任务运行中时返回 errRunning。
@@ -241,11 +264,14 @@ func (e *Engine) Start(host string) error {
 		cancel()
 		return errRunning
 	}
+	done := make(chan struct{}) // 局部变量：关闭的永远是本轮自己的通道
+	e.runID++
+	id := e.runID
 	e.target = extractHost(host)
 	e.destIP = dest
 	e.running = true
 	e.cancel = cancel
-	e.done = make(chan struct{})
+	e.done = done
 	e.maxHop = maxHops
 	e.hops = [maxHops]*hopStats{}
 	e.probes = 0
@@ -257,23 +283,27 @@ func (e *Engine) Start(host string) error {
 		wg.Add(1)
 		go func(t int) {
 			defer wg.Done()
-			e.worker(ctx, dest, t)
+			e.worker(ctx, id, dest, t)
 		}(ttl)
 	}
 	go func() {
 		wg.Wait()
 		e.mu.Lock()
-		e.running = false
+		if e.runID == id { // 已被新一轮接管时不要动新一轮的状态
+			e.running = false
+		}
 		e.mu.Unlock()
-		close(e.done)
+		close(done)
 	}()
 	return nil
 }
 
 // Stop 停止探测并等待 worker 退出，最多阻塞 3 秒；未在运行时不做任何事。
+// 超时后标记本轮结束，避免界面永远停在「运行中」而无法重新开始 —— 迟到的
+// worker 由 runID 校验丢弃回写，不会污染下一轮统计。
 func (e *Engine) Stop() {
 	e.mu.Lock()
-	running, cancel, done := e.running, e.cancel, e.done
+	running, cancel, done, id := e.running, e.cancel, e.done, e.runID
 	e.mu.Unlock()
 	if !running {
 		return
@@ -282,6 +312,11 @@ func (e *Engine) Stop() {
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
+		e.mu.Lock()
+		if e.runID == id {
+			e.running = false
+		}
+		e.mu.Unlock()
 	}
 }
 
@@ -317,25 +352,33 @@ func (e *Engine) curMax() int {
 }
 
 // shrinkMax 收到目标 Echo Reply 时收窄路径长度，超出部分的 worker 自行退出（同 WinMTR GetMax）
-func (e *Engine) shrinkMax(ttl int) {
+func (e *Engine) shrinkMax(id uint64, ttl int) {
 	e.mu.Lock()
-	if ttl < e.maxHop {
+	if e.runID == id && ttl < e.maxHop {
 		e.maxHop = ttl
 	}
 	e.mu.Unlock()
 }
 
-func (e *Engine) worker(ctx context.Context, dest net.IP, ttl int) {
+func (e *Engine) worker(ctx context.Context, id uint64, dest net.IP, ttl int) {
 	if ctx.Err() != nil || ttl > e.curMax() {
 		return
 	}
 	// 每 worker 独立 ICMP 句柄（同 WinMTR 每线程一个），避免共享句柄并发回应串扰
 	pr, err := newProber()
 	if err != nil {
-		e.recordFail(ttl, err.Error())
+		e.recordFail(id, ttl, err.Error())
 		return
 	}
 	defer pr.close()
+	// 负载与定时器在循环外复用：探测每秒一轮，若每轮都新建切片 / time.After，
+	// 30 个 worker 会持续制造无谓的分配。包大小在选项里改动时才重新生成负载。
+	payload := pingPayload(e.GetConfig().Size)
+	timer := time.NewTimer(0)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -344,52 +387,64 @@ func (e *Engine) worker(ctx context.Context, dest net.IP, ttl int) {
 			return
 		}
 		cfg := e.GetConfig()
+		if cfg.Size != len(payload) {
+			payload = pingPayload(cfg.Size)
+		}
 		sendAt := time.Now()
 		e.mu.Lock()
-		e.probes++
+		current := e.runID == id
+		if current {
+			e.probes++
+		}
 		e.mu.Unlock()
-		reply := pr.probe(ttl, dest, pingPayload(cfg.Size), probeTimeout)
+		if !current { // 上一轮已被放弃（Stop 超时）或被新一轮接管
+			return
+		}
+		reply := pr.probe(ttl, dest, payload, probeTimeout)
 		switch {
 		case reply.echo || reply.status == ipTTLExpiredTransit:
 			// 同 WinMTR：仅 IP_SUCCESS 与 IP_TTL_EXPIRED_TRANSIT 计为有效回应
-			e.record(ttl, reply.from, reply.rtt, true)
+			e.record(id, ttl, reply.from, reply.rtt)
 			if reply.echo {
-				e.shrinkMax(ttl)
+				e.shrinkMax(id, ttl)
 			}
 		default:
-			e.recordFail(ttl, statusText(reply.status))
+			e.recordFail(id, ttl, statusText(reply.status))
 		}
-		if elapsed := time.Since(sendAt); elapsed < time.Duration(cfg.IntervalMS)*time.Millisecond {
+		if wait := time.Duration(cfg.IntervalMS)*time.Millisecond - time.Since(sendAt); wait > 0 {
+			timer.Reset(wait)
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(time.Duration(cfg.IntervalMS)*time.Millisecond - elapsed):
+			case <-timer.C:
 			}
 		}
 	}
 }
 
-func (e *Engine) record(ttl int, from net.IP, rtt time.Duration, ok bool) {
+// record 记一次有效回应；id 不是当前轮次时整条丢弃（迟到的 worker 回写）。
+func (e *Engine) record(id uint64, ttl int, from net.IP, rtt time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.runID != id {
+		return
+	}
 	h := e.hops[ttl-1]
 	if h == nil {
 		h = &hopStats{}
 		e.hops[ttl-1] = h
 	}
 	h.sent++
-	if !ok {
-		return
-	}
 	h.errText = ""
 	if h.ip == nil {
 		h.ip = append(net.IP(nil), from...)
-		go e.resolveHost(ttl-1, h.ip)
+		go e.resolveHost(id, ttl-1, h.ip)
 	} else if !h.ip.Equal(from) {
-		// 路径变化：重置该跳统计
-		h = &hopStats{ip: append(net.IP(nil), from...)}
+		// 路径变化：重置该跳统计。本次回包就是新路径的第 1 个样本，
+		// sent 必须一并置 1，否则会出现「发送 0 / 接收 1」。
+		h = &hopStats{ip: append(net.IP(nil), from...), sent: 1}
 		e.hops[ttl-1] = h
-		go e.resolveHost(ttl-1, h.ip)
+		go e.resolveHost(id, ttl-1, h.ip)
 	}
 	h.recv++
 	h.last = rtt
@@ -403,9 +458,12 @@ func (e *Engine) record(ttl int, from net.IP, rtt time.Duration, ok bool) {
 }
 
 // recordFail 记一次无回应的探测（超时/不可达），只计发送不计接收（同 WinMTR）
-func (e *Engine) recordFail(ttl int, errText string) {
+func (e *Engine) recordFail(id uint64, ttl int, errText string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.runID != id {
+		return
+	}
 	h := e.hops[ttl-1]
 	if h == nil {
 		h = &hopStats{}
@@ -417,7 +475,7 @@ func (e *Engine) recordFail(ttl int, errText string) {
 	}
 }
 
-func (e *Engine) resolveHost(slot int, ip net.IP) {
+func (e *Engine) resolveHost(id uint64, slot int, ip net.IP) {
 	if !e.GetConfig().Resolve {
 		return // 未勾选「解析名称」：不做反向 DNS
 	}
@@ -427,8 +485,10 @@ func (e *Engine) resolveHost(slot int, ip net.IP) {
 		name = strings.TrimSuffix(names[0], ".")
 	}
 	e.mu.Lock()
-	if h := e.hops[slot]; h != nil && h.ip.Equal(ip) {
-		h.hostname = name
+	if e.runID == id {
+		if h := e.hops[slot]; h != nil && h.ip.Equal(ip) {
+			h.hostname = name
+		}
 	}
 	e.mu.Unlock()
 }
@@ -472,19 +532,19 @@ func resolveIPv4(host string) (net.IP, error) {
 	return nil, errors.New("未找到 IPv4 地址")
 }
 
-// Row 单跳统计快照，序列化为 JSON 供前端渲染。
+// Row 单跳统计快照，供界面渲染与复制/导出使用。
 type Row struct {
-	No    int     `json:"no"`
-	Name  string  `json:"name"`
-	IP    string  `json:"ip"`
-	Err   string  `json:"err,omitempty"`
-	Loss  float64 `json:"loss"`
-	Sent  int     `json:"sent"`
-	Recv  int     `json:"recv"`
-	Best  string  `json:"best"`
-	Avg   string  `json:"avg"`
-	Worst string  `json:"worst"`
-	Last  string  `json:"last"`
+	No    int
+	Name  string
+	IP    string
+	Err   string
+	Loss  float64
+	Sent  int
+	Recv  int
+	Best  string
+	Avg   string
+	Worst string
+	Last  string
 }
 
 // Snapshot 返回当前各跳统计的只读快照：只覆盖到当前已知路径长度，且不超过 MaxRows。

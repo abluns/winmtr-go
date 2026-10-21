@@ -25,7 +25,9 @@ func runShots(dir string) error {
 	u := &ui{
 		th:      newTheme(),
 		engine:  NewEngine(),
+		focused: true,
 		list:    widget.List{Axis: layout.Vertical},
+		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
 		toastCh: make(chan string, 1),
 		snapCh:  make(chan snapshot, 1),
 	}

@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,16 +32,16 @@ import (
 
 const (
 	appTitle   = "WinMTR-Go"
-	appVersion = "v0.1.4"
-	// authorURL 页脚作者外链，同 web 版 footer 的 a[href]
+	appVersion = "v0.1.5"
+	// authorURL 页脚作者外链，点击后交给系统默认浏览器打开
 	authorURL = "https://www.aimole.cn"
-	// toastDur toast 驻留时长，同 web 版 1800ms
+	// toastDur toast 驻留时长
 	toastDur = 1800 * time.Millisecond
 	// techStack 页脚右侧的开发技术栈标注
 	techStack = "采用 Go + Gio 开发"
 	// licenseNotice 页脚协议标注，完整文本见仓库根目录 LICENSE
 	licenseNotice = "MIT + Commons Clause"
-	// 窗口默认尺寸（dp），同 web 版 780×560
+	// 窗口默认尺寸（dp）
 	winW, winH = 780, 560
 )
 
@@ -61,7 +62,14 @@ type snapshot struct {
 	cfg     Config
 }
 
-// options 选项对话框状态（对应 web 版 .dialog）
+// same 报告两份快照的渲染内容是否完全一致。一致时无需把这帧送进 UI、也无需请求
+// 重绘：停止后数据不再变化，400ms 轮询若照旧 Invalidate，空闲窗口也会一直重绘。
+func (s snapshot) same(o snapshot) bool {
+	return s.running == o.running && s.target == o.target && s.dest == o.dest &&
+		s.probes == o.probes && s.cfg == o.cfg && slices.Equal(s.rows, o.rows)
+}
+
+// options 选项对话框状态
 type options struct {
 	open    bool
 	scrim   widget.Clickable
@@ -82,7 +90,7 @@ type licenseDlg struct {
 	open  bool
 	scrim widget.Clickable
 	close widget.Clickable
-	list  layout.List // 全文超出卡高时竖向滚动
+	list  widget.List // 全文超出卡高时竖向滚动（material.List 会给可见滚动条）
 }
 
 // pointerTag 自定义指针事件标签。
@@ -141,6 +149,7 @@ type ui struct {
 	cfgPath   string   // 配置文件路径（%AppData%\winmtr-go\config.ini）；空 = 不读写盘（离屏测试环境）
 	hwnd      uintptr
 	maximized bool
+	focused   bool // 窗口是否有焦点；失焦时停止状态圆点的呼吸动画，避免后台空转重绘
 
 	toast     string
 	toastTill time.Time
@@ -155,7 +164,11 @@ type ui struct {
 
 func main() {
 	// 离屏渲染界面快照：WinMTR-Go.exe --shot <目录>
-	if len(os.Args) > 2 && os.Args[1] == "--shot" {
+	if len(os.Args) > 1 && os.Args[1] == "--shot" {
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "用法: WinMTR-Go.exe --shot <输出目录>")
+			os.Exit(2)
+		}
 		if err := runShots(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -167,7 +180,9 @@ func main() {
 		w.Option(
 			app.Title(appTitle),
 			app.Size(winW, winH),
-			app.MinSize(560, 380),
+			// 最小尺寸锁在默认窗口大小：可以继续放大，但不能缩到打开时的尺寸以下，
+			// 避免表格、页脚和选项对话框被压坏。MinSize 与 Size 同为 dp，随 DPI 缩放。
+			app.MinSize(winW, winH),
 			// 无边框：客户区铺满整个窗口；拖动/双击最大化/边缘缩放由系统按
 			// system.ActionInputOp(ActionMove) 声明的区域处理，标题栏自绘
 			app.Decorated(false),
@@ -192,8 +207,9 @@ func run(w *app.Window) error {
 		w:       w,
 		th:      newTheme(),
 		engine:  NewEngine(),
+		focused: true,
 		list:    widget.List{Axis: layout.Vertical},
-		lic:     licenseDlg{list: layout.List{Axis: layout.Vertical}},
+		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
 		toastCh: make(chan string, 1),
 		snapCh:  make(chan snapshot, 1),
 	}
@@ -204,8 +220,9 @@ func run(w *app.Window) error {
 	u.loadConfig()
 	u.geo.inv = w.Invalidate // 归属地查询完成后请求重绘
 
-	// 便捷参数：WinMTR-Go.exe 223.5.5.5 启动即自动开始探测
-	if len(os.Args) > 1 && os.Args[1] != "" {
+	// 便捷参数：WinMTR-Go.exe 223.5.5.5 启动即自动开始探测。
+	// 以 '-' 开头的参数是开关而不是目标主机，避免把未知开关当域名去解析。
+	if len(os.Args) > 1 && os.Args[1] != "" && !strings.HasPrefix(os.Args[1], "-") {
 		u.host.SetText(os.Args[1])
 		u.toggle()
 	}
@@ -213,6 +230,8 @@ func run(w *app.Window) error {
 	go func() {
 		t := time.NewTicker(400 * time.Millisecond)
 		defer t.Stop()
+		var last snapshot
+		first := true
 		for range t.C {
 			target, dest, probes := u.engine.Status()
 			s := snapshot{
@@ -223,11 +242,18 @@ func run(w *app.Window) error {
 				rows:    u.engine.Snapshot(),
 				cfg:     u.engine.GetConfig(),
 			}
+			// 停止后统计不再变化：快照与上次一致就不必再送 UI、更不必请求重绘。
+			// 否则空闲窗口每 400ms 也会整窗重绘一次；运行中数据每轮都在变，照常刷新。
+			if !first && s.same(last) {
+				continue
+			}
 			select {
 			case u.snapCh <- s:
-			default: // 丢旧保新
+				last, first = s, false
+				w.Invalidate()
+			default:
+				// 通道满：本次不更新 last，下个 tick 会带着更新后的数据重试。
 			}
-			w.Invalidate()
 		}
 	}()
 
@@ -238,7 +264,13 @@ func run(w *app.Window) error {
 			u.engine.Stop()
 			return e.Err
 		case app.ConfigEvent:
+			wasFocused := u.focused
 			u.maximized = e.Config.Mode == app.Maximized
+			u.focused = e.Config.Focused
+			// 重新获得焦点时把呼吸动画接上（statusDot 只在有焦点时持续请求重绘）。
+			if u.focused && !wasFocused && u.snap.running {
+				w.Invalidate()
+			}
 		case app.Win32ViewEvent:
 			u.attachWindow(uintptr(e.HWND))
 		case app.FrameEvent:
@@ -273,9 +305,16 @@ func (u *ui) pump() {
 		u.toast, u.toastTill = m, time.Now().Add(toastDur)
 		go func() {
 			time.Sleep(toastDur)
-			u.w.Invalidate() // 到期重绘一次以抹掉 toast
+			u.invalidate() // 到期重绘一次以抹掉 toast
 		}()
 	default:
+	}
+}
+
+// invalidate 请求下一帧重绘。离屏测试没有真实窗口（w == nil）时忽略。
+func (u *ui) invalidate() {
+	if u.w != nil {
+		u.w.Invalidate()
 	}
 }
 
@@ -285,7 +324,7 @@ func (u *ui) showToast(msg string) {
 	case u.toastCh <- msg:
 	default:
 	}
-	u.w.Invalidate()
+	u.invalidate()
 }
 
 // geoRefresh 比对快照里出现的 IP，触发归属地查询。只在 pump（UI goroutine）里
@@ -300,10 +339,15 @@ func (u *ui) geoRefresh(rows []Row) {
 	}
 }
 
-// toggle 开始/停止探测
+// toggle 开始/停止探测。
+//
+// 启动时的域名解析、停止时等待 worker 退出都可能耗上秒级，不能放在渲染
+// goroutine 上：前者在 DNS 慢时会让窗口「未响应」，后者要等当前探测包超时
+// （Stop 最长 3 秒）。两者都丢到后台，结果用 toast 回报；界面状态由 400ms
+// 快照自然跟上。
 func (u *ui) toggle() {
 	if u.engine.Running() {
-		u.engine.Stop()
+		go u.engine.Stop()
 		return
 	}
 	target := strings.TrimSpace(u.host.Text())
@@ -311,17 +355,19 @@ func (u *ui) toggle() {
 		u.showToast("请输入目标主机")
 		return
 	}
-	if err := u.engine.Start(target); err != nil {
-		u.showToast(err.Error())
-		return
-	}
-	if u.geoKey == "" {
-		u.showToast("请配置归属地 API Key")
-	}
+	needKey := u.geoKey == "" // 在 UI goroutine 上读，避免与 applyOptions 竞争
+	go func() {
+		if err := u.engine.Start(target); err != nil {
+			u.showToast(err.Error())
+			return
+		}
+		if needKey {
+			u.showToast("请配置归属地 API Key")
+		}
+	}()
 }
 
-// tsv 生成复制/导出共用的 TSV 文本。列序与 web 版基本一致，但 Gio 版在主机名后
-// 多一列归属地（web 版 buildTSV 尚无此列）。
+// tsv 生成复制/导出共用的 TSV 文本。列序与界面表格一致，主机名后为归属地。
 func (u *ui) tsv() string {
 	var b strings.Builder
 	b.WriteString("主机名\t归属地\t丢包率\t发送\t接收\t最佳\t平均\t最差\t最近\r\n")
@@ -350,7 +396,7 @@ func (u *ui) export() {
 		u.showToast("暂无数据")
 		return
 	}
-	name := "mtr_" + u.snap.target + ".txt"
+	name := "mtr_" + safeFileName(u.snap.target) + ".txt"
 	if u.snap.target == "" {
 		name = "mtr_export.txt"
 	}
@@ -366,6 +412,18 @@ func (u *ui) export() {
 		}
 		u.showToast("已导出到 " + filepath.Base(path))
 	}()
+}
+
+// safeFileName 去掉 Windows 文件名非法字符。导出默认名由用户输入拼成，
+// 兜底的 target 可能带着 ':'、'/' 之类（如未按 URL 解析成功的原始输入）。
+func safeFileName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`\/:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, s)
+	return strings.TrimRight(s, " .")
 }
 
 // openOptions 打开选项对话框，回填当前配置
@@ -391,7 +449,7 @@ func (u *ui) openLicense() {
 	u.lic.open = true
 }
 
-// applyOptions 校验并保存选项（范围同 web 版）
+// applyOptions 校验并保存选项（范围与选项对话框的提示一致）
 func (u *ui) applyOptions() {
 	iv, err := strconv.ParseFloat(strings.TrimSpace(u.opts.iv.Text()), 64)
 	if err != nil || iv < 0.1 || iv > 10 {
@@ -404,8 +462,8 @@ func (u *ui) applyOptions() {
 		return
 	}
 	maxRows, err := strconv.Atoi(strings.TrimSpace(u.opts.maxRows.Text()))
-	if err != nil || maxRows < 1 || maxRows > 128 {
-		u.showToast("最大主机数需在 1 ~ 128 之间")
+	if err != nil || maxRows < 1 || maxRows > maxHops {
+		u.showToast(fmt.Sprintf("最大主机数需在 1 ~ %d 之间", maxHops))
 		return
 	}
 	c := u.engine.GetConfig()
@@ -458,14 +516,25 @@ func newTheme() *material.Theme {
 	return th
 }
 
-// loadFaces 读取字体文件并展开为字体面（.ttc 集合按面展开），读取或解析失败返回 nil
+// loadFaces 读取字体文件并展开为字体面（.ttc 集合按面展开），读取或解析失败返回 nil。
+// 只保留请求的字体名：msyh*.ttc 里还带一份 "Microsoft YaHei UI"，界面从未使用，
+// 留在 Shaper 的字体集合里只会白占内存。
 func loadFaces(path, typeface string) []font.FontFace {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	if ff, err := opentype.ParseCollection(b); err == nil && len(ff) > 0 {
-		return ff
+		out := make([]font.FontFace, 0, len(ff))
+		for _, f := range ff {
+			if f.Font.Typeface == font.Typeface(typeface) {
+				out = append(out, f)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		return ff // 字体元数据与预期不符时保留全部，避免界面退化成豆腐块
 	}
 	f, err := opentype.Parse(b)
 	if err != nil {
