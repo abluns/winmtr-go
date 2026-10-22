@@ -78,10 +78,10 @@ func (u *ui) loadConfig() {
 	}
 	kv := readConfig(u.cfgPath)
 	c := u.engine.GetConfig()
-	if iv, err := strconv.ParseFloat(kv["interval"], 64); err == nil && iv >= 0.1 && iv <= 10 {
+	if iv, err := strconv.ParseFloat(kv["interval"], 64); err == nil && iv >= minIntervalSec && iv <= maxIntervalSec {
 		c.IntervalMS = int(math.Round(iv * 1000))
 	}
-	if v, err := strconv.Atoi(kv["size"]); err == nil && v >= 1 && v <= 1024 {
+	if v, err := strconv.Atoi(kv["size"]); err == nil && v >= minSize && v <= maxSize {
 		c.Size = v
 	}
 	if v, err := strconv.Atoi(kv["max_rows"]); err == nil && v >= 1 && v <= maxHops {

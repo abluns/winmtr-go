@@ -39,16 +39,7 @@ const (
 
 // newHarness 构造一个不依赖窗口的离屏 ui 及其输入路由
 func newHarness() (*ui, *input.Router, *op.Ops) {
-	u := &ui{
-		th:      newTheme(),
-		engine:  NewEngine(),
-		focused: true,
-		list:    widget.List{Axis: layout.Vertical},
-		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
-		toastCh: make(chan string, 1),
-		snapCh:  make(chan snapshot, 1),
-	}
-	u.initEditors()
+	u := newUI()
 	return u, new(input.Router), new(op.Ops)
 }
 

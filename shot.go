@@ -17,23 +17,13 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
-	"gioui.org/widget"
 )
 
 // runShots 依次渲染：空状态 / 运行中 / 选项对话框 / toast 提示
 func runShots(dir string) error {
-	u := &ui{
-		th:      newTheme(),
-		engine:  NewEngine(),
-		focused: true,
-		list:    widget.List{Axis: layout.Vertical},
-		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
-		toastCh: make(chan string, 1),
-		snapCh:  make(chan snapshot, 1),
-	}
+	u := newUI()
 	u.logoSrc = loadAppIcon(iconICO) // 原始位图；显示用的位图由 logoView 按 DPI 重采样
-	u.initEditors()
-	u.pullSnapshot() // 取默认配置，否则页脚的间隔/包大小会显示为 0
+	u.pullSnapshot()                 // 取默认配置，否则页脚的间隔/包大小会显示为 0
 
 	if err := renderPNG(u, filepath.Join(dir, "gio-empty.png")); err != nil {
 		return err
@@ -66,17 +56,8 @@ func runShots(dir string) error {
 // pullSnapshot 取一次引擎状态到快照（等价于窗口版 pump 的定时拉取，含触发
 // 归属地查询：保留地址立即本地标注；公网 IP 为异步查询，出图时未回仍显示「未知」）
 func (u *ui) pullSnapshot() {
-	target, dest, probes := u.engine.Status()
-	s := snapshot{
-		running: u.engine.Running(),
-		target:  target,
-		dest:    dest,
-		probes:  probes,
-		rows:    u.engine.Snapshot(),
-		cfg:     u.engine.GetConfig(),
-	}
-	u.snap = s
-	u.geoRefresh(s.rows)
+	u.snap = u.captureSnapshot()
+	u.geoRefresh(u.snap.rows)
 }
 
 // renderPNG 离屏渲染一帧并写出 PNG

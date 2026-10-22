@@ -162,6 +162,22 @@ type ui struct {
 	snapCh chan snapshot
 }
 
+// newUI 构造界面状态与全部控件。窗口版、离屏快照与测试 harness 共用这一份，
+// 避免三处结构体字面量各自漂移（窗口相关的 w/cfgPath/geo.inv 由调用方补齐）。
+func newUI() *ui {
+	u := &ui{
+		th:      newTheme(),
+		engine:  NewEngine(),
+		focused: true,
+		list:    widget.List{Axis: layout.Vertical},
+		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
+		toastCh: make(chan string, 1),
+		snapCh:  make(chan snapshot, 1),
+	}
+	u.initEditors()
+	return u
+}
+
 func main() {
 	// 离屏渲染界面快照：WinMTR-Go.exe --shot <目录>
 	if len(os.Args) > 1 && os.Args[1] == "--shot" {
@@ -203,19 +219,10 @@ func main() {
 
 // run 驱动窗口事件循环：即时模式每帧重建组件树，400ms 拉取一次引擎快照
 func run(w *app.Window) error {
-	u := &ui{
-		w:       w,
-		th:      newTheme(),
-		engine:  NewEngine(),
-		focused: true,
-		list:    widget.List{Axis: layout.Vertical},
-		lic:     licenseDlg{list: widget.List{List: layout.List{Axis: layout.Vertical}}},
-		toastCh: make(chan string, 1),
-		snapCh:  make(chan snapshot, 1),
-	}
+	u := newUI()
+	u.w = w
 	// 只解码原始位图，缩放交给 logoView 按当前 DPI 需要的物理边长做（见该函数注释）
 	u.logoSrc = loadAppIcon(iconICO)
-	u.initEditors()
 	u.cfgPath, _ = configPath() // 解析失败则不读写盘，选项维持默认
 	u.loadConfig()
 	u.geo.inv = w.Invalidate // 归属地查询完成后请求重绘
@@ -233,15 +240,7 @@ func run(w *app.Window) error {
 		var last snapshot
 		first := true
 		for range t.C {
-			target, dest, probes := u.engine.Status()
-			s := snapshot{
-				running: u.engine.Running(),
-				target:  target,
-				dest:    dest,
-				probes:  probes,
-				rows:    u.engine.Snapshot(),
-				cfg:     u.engine.GetConfig(),
-			}
+			s := u.captureSnapshot()
 			// 停止后统计不再变化：快照与上次一致就不必再送 UI、更不必请求重绘。
 			// 否则空闲窗口每 400ms 也会整窗重绘一次；运行中数据每轮都在变，照常刷新。
 			if !first && s.same(last) {
@@ -290,6 +289,20 @@ func (u *ui) initEditors() {
 	u.opts.size.SingleLine, u.opts.size.Filter = true, "0123456789"
 	u.opts.maxRows.SingleLine, u.opts.maxRows.Filter = true, "0123456789"
 	u.opts.key.SingleLine = true // KEY 为 40 位字符，不做字符过滤
+}
+
+// captureSnapshot 从引擎取一份完整状态。引擎内部有锁，可在任意 goroutine 调用。
+// 窗口版的 400ms 轮询与离屏快照（pullSnapshot）共用，避免字段增删时两处漂移。
+func (u *ui) captureSnapshot() snapshot {
+	target, dest, probes := u.engine.Status()
+	return snapshot{
+		running: u.engine.Running(),
+		target:  target,
+		dest:    dest,
+		probes:  probes,
+		rows:    u.engine.Snapshot(),
+		cfg:     u.engine.GetConfig(),
+	}
 }
 
 // pump 取走最新快照与待显示的 toast（每帧至多一次）
@@ -452,13 +465,13 @@ func (u *ui) openLicense() {
 // applyOptions 校验并保存选项（范围与选项对话框的提示一致）
 func (u *ui) applyOptions() {
 	iv, err := strconv.ParseFloat(strings.TrimSpace(u.opts.iv.Text()), 64)
-	if err != nil || iv < 0.1 || iv > 10 {
-		u.showToast("间隔需在 0.1 ~ 10 秒之间")
+	if err != nil || iv < minIntervalSec || iv > maxIntervalSec {
+		u.showToast(fmt.Sprintf("间隔需在 %g ~ %g 秒之间", minIntervalSec, maxIntervalSec))
 		return
 	}
 	size, err := strconv.Atoi(strings.TrimSpace(u.opts.size.Text()))
-	if err != nil || size < 1 || size > 1024 {
-		u.showToast("Ping大小需在 1 ~ 1024 字节之间")
+	if err != nil || size < minSize || size > maxSize {
+		u.showToast(fmt.Sprintf("Ping大小需在 %d ~ %d 字节之间", minSize, maxSize))
 		return
 	}
 	maxRows, err := strconv.Atoi(strings.TrimSpace(u.opts.maxRows.Text()))

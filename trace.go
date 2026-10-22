@@ -22,6 +22,17 @@ const (
 	ipflagDF     = 0x02        // IPFLAG_DONT_FRAGMENT，同 WinMTR
 )
 
+// 选项取值范围：选项对话框校验、配置文件回填、Config.sanitize 三处共用同一组
+// 边界，避免调上限时漏改一处导致「能存不能读」。
+const (
+	minIntervalMS  = 100   // 探测间隔下限（毫秒）
+	maxIntervalMS  = 10000 // 探测间隔上限（毫秒）
+	minIntervalSec = minIntervalMS / 1000.0
+	maxIntervalSec = maxIntervalMS / 1000.0
+	minSize        = 1
+	maxSize        = 1024
+)
+
 // Config 运行参数，对应 WinMTR「选项」对话框；运行中可改，即时生效
 type Config struct {
 	IntervalMS int  // 相邻探测包间隔（毫秒），默认 1000
@@ -38,8 +49,8 @@ func DefaultConfig() Config {
 // sanitize 约束到合法范围，避免异常值打爆探测。最大主机数不可能超过探测跳数，
 // 上限取 maxHops，免得选项里填 128 却只生效 30 行。
 func (c Config) sanitize() Config {
-	c.IntervalMS = min(max(c.IntervalMS, 100), 10000)
-	c.Size = min(max(c.Size, 1), 1024)
+	c.IntervalMS = min(max(c.IntervalMS, minIntervalMS), maxIntervalMS)
+	c.Size = min(max(c.Size, minSize), maxSize)
 	c.MaxRows = min(max(c.MaxRows, 1), maxHops)
 	return c
 }
