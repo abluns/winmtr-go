@@ -32,7 +32,7 @@ import (
 
 const (
 	appTitle   = "WinMTR-Go"
-	appVersion = "v0.1.5"
+	appVersion = "v0.1.6"
 	// authorURL 页脚作者外链，点击后交给系统默认浏览器打开
 	authorURL = "https://www.aimole.cn"
 	// toastDur toast 驻留时长
@@ -260,7 +260,9 @@ func run(w *app.Window) error {
 	for {
 		switch e := w.Event().(type) {
 		case app.DestroyEvent:
-			u.engine.Stop()
+			// 异步停机（与 toggle 一致）：统计数据纯内存、进程随即退出，
+			// 同步等待最多卡关窗 3 秒却买不到任何正确性
+			go u.engine.Stop()
 			return e.Err
 		case app.ConfigEvent:
 			wasFocused := u.focused
@@ -442,7 +444,8 @@ func safeFileName(s string) string {
 // openOptions 打开选项对话框，回填当前配置
 func (u *ui) openOptions() {
 	c := u.engine.GetConfig()
-	u.opts.iv.SetText(strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', 1, 64))
+	// 与 saveConfig 同用最短往返表示，回显与落盘一致（150ms 显示 0.15 而非 0.1）
+	u.opts.iv.SetText(strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', -1, 64))
 	u.opts.size.SetText(strconv.Itoa(c.Size))
 	u.opts.maxRows.SetText(strconv.Itoa(c.MaxRows))
 	u.opts.resolve.Value = c.Resolve

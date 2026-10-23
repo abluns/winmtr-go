@@ -787,6 +787,27 @@ func TestConfigRoundTrip(t *testing.T) {
 	}
 }
 
+// TestConfigSaveLoadRoundTrip 经真实写路径的往返：saveConfig 落盘后 loadConfig
+// 必须原样恢复。曾经 interval 以固定 1 位小数序列化，0.15s 落盘成 0.1 被有损
+// 截断，重启后用户设置被静默改写——本测试钉死该坑（TestConfigRoundTrip 直写
+// 文件、绕过 saveConfig，覆盖不到写侧格式）。
+func TestConfigSaveLoadRoundTrip(t *testing.T) {
+	u, _, _ := newHarness()
+	u.cfgPath = filepath.Join(t.TempDir(), "config.ini")
+	u.geoKey = "sk_test_roundtrip"
+	want := Config{IntervalMS: 150, Size: 65, MaxRows: 30, Resolve: false}
+	if err := u.saveConfig(want); err != nil {
+		t.Fatalf("saveConfig: %v", err)
+	}
+	u.loadConfig()
+	if got := u.engine.GetConfig(); got != want {
+		t.Fatalf("经落盘往返后配置不符：got %+v，want %+v", got, want)
+	}
+	if u.geoKey != "sk_test_roundtrip" {
+		t.Fatalf("geoKey = %q，期望 sk_test_roundtrip", u.geoKey)
+	}
+}
+
 // TestConfigBadValuesFallback 配置里缺键、越界值、注释行与 section 头都按无效
 // 处理，全部维持默认值。
 func TestConfigBadValuesFallback(t *testing.T) {

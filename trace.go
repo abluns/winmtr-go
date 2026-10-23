@@ -325,6 +325,7 @@ func (e *Engine) Stop() {
 	case <-time.After(3 * time.Second):
 		e.mu.Lock()
 		if e.runID == id {
+			e.runID++ // 迟到 worker 的回写自此被 runID 校验丢弃，与正常路径行为一致
 			e.running = false
 		}
 		e.mu.Unlock()
@@ -435,9 +436,14 @@ func (e *Engine) worker(ctx context.Context, id uint64, dest net.IP, ttl int) {
 
 // record 记一次有效回应；id 不是当前轮次时整条丢弃（迟到的 worker 回写）。
 func (e *Engine) record(id uint64, ttl int, from net.IP, rtt time.Duration) {
+	type job struct {
+		slot int
+		ip   net.IP
+	}
+
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.runID != id {
+		e.mu.Unlock()
 		return
 	}
 	h := e.hops[ttl-1]
@@ -447,15 +453,16 @@ func (e *Engine) record(id uint64, ttl int, from net.IP, rtt time.Duration) {
 	}
 	h.sent++
 	h.errText = ""
+	var jobs []job
 	if h.ip == nil {
 		h.ip = append(net.IP(nil), from...)
-		go e.resolveHost(id, ttl-1, h.ip)
+		jobs = append(jobs, job{slot: ttl - 1, ip: h.ip})
 	} else if !h.ip.Equal(from) {
 		// 路径变化：重置该跳统计。本次回包就是新路径的第 1 个样本，
 		// sent 必须一并置 1，否则会出现「发送 0 / 接收 1」。
 		h = &hopStats{ip: append(net.IP(nil), from...), sent: 1}
 		e.hops[ttl-1] = h
-		go e.resolveHost(id, ttl-1, h.ip)
+		jobs = append(jobs, job{slot: ttl - 1, ip: h.ip})
 	}
 	h.recv++
 	h.last = rtt
@@ -466,6 +473,12 @@ func (e *Engine) record(id uint64, ttl int, from net.IP, rtt time.Duration) {
 		h.worst = rtt
 	}
 	h.sum += rtt
+	e.mu.Unlock()
+
+	// 与 SetConfig 一致：反查在锁外启动，避免新 goroutine 在临界区内排队抢锁
+	for _, j := range jobs {
+		go e.resolveHost(id, j.slot, j.ip)
+	}
 }
 
 // recordFail 记一次无回应的探测（超时/不可达），只计发送不计接收（同 WinMTR）

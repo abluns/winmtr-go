@@ -104,7 +104,9 @@ func (u *ui) saveConfig(c Config) error {
 		resolve = "1"
 	}
 	return writeConfig(u.cfgPath, map[string]string{
-		"interval": strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', 1, 64),
+		// 'f', -1 取最短往返表示：固定 1 位小数会把 0.15s 有损截断成 0.1，
+		// 重启后用户设置被静默改写
+		"interval": strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', -1, 64),
 		"size":     strconv.Itoa(c.Size),
 		"max_rows": strconv.Itoa(c.MaxRows),
 		"resolve":  resolve,

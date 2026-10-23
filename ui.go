@@ -858,7 +858,9 @@ func (u *ui) colHandle(gtx layout.Context, i, x int) {
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
 			Target: &u.colTags[i],
-			Kinds:  pointer.Press | pointer.Drag | pointer.Release | pointer.Enter | pointer.Leave,
+			// Cancel 必须订阅：拖拽中指针被系统抢走（失焦等）时 Release 不会来，
+			// 收不到 Cancel 则高亮卡死常亮（gio 对 Cancel 同样按 Kinds 过滤）
+			Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Enter | pointer.Leave,
 		})
 		if !ok {
 			break
@@ -883,7 +885,7 @@ func (u *ui) colHandle(gtx layout.Context, i, x int) {
 			px := u.colDrag.w0 + int(pe.Position.X) - u.colDrag.x0
 			px = min(max(px, gtx.Dp(colMinW)), gtx.Dp(colMaxW))
 			u.colW[i] = int(math.Round(float64(px) / float64(gtx.Metric.PxPerDp)))
-		case pointer.Release:
+		case pointer.Release, pointer.Cancel:
 			if u.colDrag.col == i {
 				u.colDrag.on = false
 			}
