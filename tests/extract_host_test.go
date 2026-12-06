@@ -1,8 +1,12 @@
 //go:build windows
 
-package main
+package tests
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/abluns/winmtr-go/internal/engine"
+)
 
 func TestExtractHost(t *testing.T) {
 	cases := map[string]string{
@@ -19,8 +23,8 @@ func TestExtractHost(t *testing.T) {
 		"HTTP://118.196.53.240:8005/":  "118.196.53.240",
 	}
 	for in, want := range cases {
-		if got := extractHost(in); got != want {
-			t.Errorf("extractHost(%q) = %q, want %q", in, got, want)
+		if got := engine.ExtractHost(in); got != want {
+			t.Errorf("ExtractHost(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

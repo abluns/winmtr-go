@@ -1,0 +1,434 @@
+//go:build windows
+
+// 界面状态与动作：快照泵、开始/停止、复制/导出、选项与配置落盘。
+// 界面状态只在主线程读写；后台任务的结果一律经 win.Update 回传主线程。
+package ui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	mygoui "github.com/egoist/mygo/ui"
+
+	"github.com/abluns/winmtr-go/internal/config"
+	"github.com/abluns/winmtr-go/internal/engine"
+	"github.com/abluns/winmtr-go/internal/geo"
+	"github.com/abluns/winmtr-go/internal/update"
+)
+
+const (
+	// AppTitle 窗口标题
+	AppTitle = "WinMTR-Go"
+	// authorURL 页脚作者外链，Link 点击后交给系统默认浏览器打开
+	authorURL = "https://www.aimole.cn"
+	// techStack 页脚右侧的开发技术栈标注
+	techStack = "采用 Go + MyGo 开发"
+	// WinWidth / WinHeight 窗口默认尺寸（dp），最小尺寸锁在默认窗口大小
+	WinWidth  = 780
+	WinHeight = 560
+	// TitleBarHeight 标题栏高度（dp）；原生隐藏标题栏下由系统窗口按钮填充，
+	// 自绘区据此对齐，与系统按钮同一条基线。
+	TitleBarHeight = 48
+)
+
+// appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
+var appVersion = "0.2.0"
+
+// snapshot 渲染所需的引擎快照
+type snapshot struct {
+	running bool
+	target  string
+	dest    string
+	probes  int
+	rows    []engine.Row
+	cfg     engine.Config
+}
+
+// same 报告两份快照的渲染内容是否完全一致。一致时无需把这帧送进 UI：停止后
+// 数据不再变化，400ms 轮询若照旧请求重绘，空闲窗口也会一直重绘。
+func (s snapshot) same(o snapshot) bool {
+	return s.running == o.running && s.target == o.target && s.dest == o.dest &&
+		s.probes == o.probes && s.cfg == o.cfg && slicesEqualRows(s.rows, o.rows)
+}
+
+// slicesEqualRows 逐行比较快照数据
+func slicesEqualRows(a, b []engine.Row) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// App 界面状态。控件直接绑定导出字段；窗口外（--shot 与测试）win 为 nil。
+type App struct {
+	win *mygo.Window
+	eng *engine.Engine
+	geo geo.Cache
+
+	// cfgPath 配置文件路径；空 = 不读写盘（离屏与测试环境）
+	cfgPath string
+	geoKey  string // 归属地接口 KEY（选项对话框配置，随选项落盘 config.toml）
+
+	Logo *mygoui.Bitmap // 标题栏 LOGO 位图，由 main 注入；nil 时界面退化为纯文字
+
+	// 自动更新状态。网络结果与下载进度经 win.Update 回主线程后才写这里。
+	installedRelease   string // 最近一次成功安装的 tag（config.toml）
+	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
+	updateChecking     bool
+	updateChecked      bool
+	updateErr          string
+	updateNoRelease    bool
+	latestRelease      *update.Release
+	updateAvailable    bool
+	updateDownloading  bool
+	updateDlgOpen      bool
+	askUpdate          bool
+	updateCancelling   bool
+	updateCancel       context.CancelFunc
+	updatePhase        string
+	updateProg         int64
+	updateTotal        int64
+
+	target string // 目标输入框绑定
+
+	snap snapshot
+	rows mygoui.ListState // 表格的行/列状态（列宽随用户拖拽保存在内存）
+
+	optsOpen   bool
+	optIV      string // 间隔（秒）
+	optSize    string // Ping 大小（字节）
+	optMaxRows string // 列表中的最大主机数
+	optKey     string // 归属地 API Key
+	optResolve bool   // 解析名称
+
+	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 c.Toast 弹出，
+	// 显隐与淡入淡出由 MyGo 托管
+	pendingToast string
+}
+
+// NewApp 构造界面状态：探测引擎与配置加载。
+func NewApp() *App {
+	a := &App{eng: engine.NewEngine()}
+	a.cfgPath, _ = config.Path() // 解析失败则不读写盘，选项维持默认
+	a.loadConfig()
+	return a
+}
+
+// Attach 绑定窗口并启动 400ms 快照泵。窗口创建后立即调用；
+// 归属地查询完成后经 Invalidate 请求重绘（官方文档保证任意 goroutine 可调）。
+func (a *App) Attach(win *mygo.Window) {
+	a.win = win
+	a.geo.SetNotify(win.Invalidate)
+	a.startPump()
+}
+
+// StartWith 预填目标并开始探测（启动参数与测试用）。
+func (a *App) StartWith(target string) {
+	a.target = target
+	a.toggle()
+}
+
+// SetTarget 只预填目标，不开始探测（--shot 用）。
+func (a *App) SetTarget(target string) { a.target = target }
+
+// Refresh 取一次引擎状态到快照并触发归属地查询（--shot 与测试用；窗口版由
+// 快照泵的 win.Update 内完成同一件事）。
+func (a *App) Refresh() {
+	a.snap = a.captureSnapshot()
+	a.geoRefresh(a.snap.rows)
+}
+
+// Engine 返回探测引擎（测试注入回包样本用）。
+func (a *App) Engine() *engine.Engine { return a.eng }
+
+// StartSync 同步开始探测（--shot 与测试用；窗口版走 toggle 的异步路径）
+func (a *App) StartSync(target string) error {
+	return a.eng.Start(target)
+}
+
+// StopEngine 停止探测并等待 worker 退出（--shot 收尾用）
+func (a *App) StopEngine() { a.eng.Stop() }
+
+// OpenOptions 打开选项对话框（--shot 与对话框入口共用）
+func (a *App) OpenOptions() { a.openOptions() }
+
+// startPump 每 400ms 拉一次引擎快照，变化时经 win.Update 送进界面。
+func (a *App) startPump() {
+	go func() {
+		t := time.NewTicker(400 * time.Millisecond)
+		defer t.Stop()
+		var last snapshot
+		first := true
+		for range t.C {
+			s := a.captureSnapshot()
+			// 停止后统计不再变化：快照与上次一致就不必再请求重绘，否则空闲
+			// 窗口每 400ms 也会整窗重绘一次；运行中数据每轮都在变，照常刷新。
+			if !first && s.same(last) {
+				continue
+			}
+			first, last = false, s
+			a.win.Update(func() {
+				a.snap = s
+				a.geoRefresh(s.rows)
+			})
+		}
+	}()
+}
+
+// captureSnapshot 从引擎取一份完整状态。引擎内部有锁，可在任意 goroutine 调用。
+func (a *App) captureSnapshot() snapshot {
+	target, dest, probes := a.eng.Status()
+	return snapshot{
+		running: a.eng.Running(),
+		target:  target,
+		dest:    dest,
+		probes:  probes,
+		rows:    a.eng.Snapshot(),
+		cfg:     a.eng.GetConfig(),
+	}
+}
+
+// geoRefresh 对快照里出现的 IP 触发一次归属地查询。缓存的并发安全由 Cache
+// 自己的锁保证；真正的网络请求由 Ensure 内部再开 goroutine。
+func (a *App) geoRefresh(rows []engine.Row) {
+	for _, r := range rows {
+		if r.IP != "" {
+			a.geo.Ensure(r.IP, a.geoKey)
+		}
+	}
+}
+
+// toggle 开始/停止探测。
+//
+// 启动时的域名解析、停止时等待 worker 退出都可能耗上秒级，不能放在渲染
+// goroutine 上：前者在 DNS 慢时会让窗口卡住，后者要等当前探测包超时
+// （Stop 最长 3 秒）。两者都丢到后台，结果用 toast 回报；界面状态由 400ms
+// 快照自然跟上。
+func (a *App) toggle() {
+	if a.eng.Running() {
+		go a.eng.Stop()
+		return
+	}
+	target := strings.TrimSpace(a.target)
+	if target == "" {
+		a.show("请输入目标主机")
+		return
+	}
+	needKey := a.geoKey == ""
+	go func() {
+		if err := a.eng.Start(target); err != nil {
+			a.notify(err.Error())
+			return
+		}
+		if needKey {
+			a.notify("请配置归属地 API Key")
+		}
+	}()
+}
+
+// notify 后台 goroutine 弹 toast：经 win.Update 回传主线程改状态。
+func (a *App) notify(msg string) {
+	if a.win == nil {
+		return
+	}
+	a.win.Update(func() { a.show(msg) })
+}
+
+// show 弹出 toast（主线程调用）：置入待弹消息，下一帧经原生 c.Toast 呈现。
+func (a *App) show(msg string) {
+	a.pendingToast = msg
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+// tsv 生成复制/导出共用的 TSV 文本。列序与界面表格一致，主机名后为归属地。
+func (a *App) tsv() string {
+	var b strings.Builder
+	b.WriteString("主机名\t归属地\t丢包率\t发送\t接收\t最佳\t平均\t最差\t最近\r\n")
+	for _, r := range a.snap.rows {
+		host := hostFull(r)
+		loss := strconv.FormatFloat(r.Loss, 'f', 2, 64) + "%"
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\r\n",
+			host, a.geo.Text(r.IP), loss, r.Sent, r.Recv, r.Best, r.Avg, r.Worst, r.Last)
+	}
+	return b.String()
+}
+
+// copyTSV 复制统计到系统剪贴板
+func (a *App) copyTSV() {
+	if len(a.snap.rows) == 0 {
+		a.show("暂无数据")
+		return
+	}
+	mygo.Clipboard.WriteText(a.tsv())
+	a.show("已复制到剪贴板")
+}
+
+// export 另存为 .txt（系统保存对话框是模态阻塞调用，官方允许在独立 goroutine 中执行）
+func (a *App) export() {
+	if len(a.snap.rows) == 0 {
+		a.show("暂无数据")
+		return
+	}
+	name := "mtr_" + safeFileName(a.snap.target) + ".txt"
+	if a.snap.target == "" {
+		name = "mtr_export.txt"
+	}
+	data := a.tsv()
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      a.win,
+			Title:       "导出为",
+			DefaultPath: name,
+			Filters:     []mygo.FileFilter{{Name: "文本文件 (*.txt)", Extensions: []string{"txt"}}},
+		})
+		if err != nil || path == "" {
+			return // 用户取消：静默返回
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			a.notify("导出失败：" + err.Error())
+			return
+		}
+		a.notify("已导出到 " + filepath.Base(path))
+	}()
+}
+
+// reset 重置统计
+func (a *App) reset() {
+	a.eng.Reset()
+	a.show("统计已重置")
+}
+
+// safeFileName 去掉 Windows 文件名非法字符。导出默认名由用户输入拼成，
+// 兜底的 target 可能带着 ':'、'/' 之类（如未按 URL 解析成功的原始输入）。
+func safeFileName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`\/:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, s)
+	return strings.TrimRight(s, " .")
+}
+
+// openOptions 打开选项对话框，回填当前配置。与 saveConfig 同用最短往返表示，
+// 回显与落盘一致（150ms 显示 0.15 而非 0.1）。
+func (a *App) openOptions() {
+	c := a.eng.GetConfig()
+	a.optIV = strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', -1, 64)
+	a.optSize = strconv.Itoa(c.Size)
+	a.optMaxRows = strconv.Itoa(c.MaxRows)
+	a.optResolve = c.Resolve
+	a.optKey = a.geoKey
+	a.optsOpen = true
+}
+
+// applyOptions 校验并保存选项（范围与选项对话框的提示一致）
+func (a *App) applyOptions() {
+	iv, err := strconv.ParseFloat(strings.TrimSpace(a.optIV), 64)
+	if err != nil || iv < engine.MinIntervalSec || iv > engine.MaxIntervalSec {
+		a.show(fmt.Sprintf("间隔需在 %g ~ %g 秒之间", engine.MinIntervalSec, engine.MaxIntervalSec))
+		return
+	}
+	size, err := strconv.Atoi(strings.TrimSpace(a.optSize))
+	if err != nil || size < engine.MinSize || size > engine.MaxSize {
+		a.show(fmt.Sprintf("Ping大小需在 %d ~ %d 字节之间", engine.MinSize, engine.MaxSize))
+		return
+	}
+	maxRows, err := strconv.Atoi(strings.TrimSpace(a.optMaxRows))
+	if err != nil || maxRows < 1 || maxRows > engine.MaxHops {
+		a.show(fmt.Sprintf("最大主机数需在 1 ~ %d 之间", engine.MaxHops))
+		return
+	}
+	c := a.eng.GetConfig()
+	c.IntervalMS = int(float64(iv*1000) + 0.5)
+	c.Size = size
+	c.MaxRows = maxRows
+	c.Resolve = a.optResolve
+	a.eng.SetConfig(c)
+	// KEY 变更后清空归属地缓存，已有 IP 按新 KEY 重新查询
+	if key := strings.TrimSpace(a.optKey); key != a.geoKey {
+		a.geoKey = key
+		a.geo.Reset()
+	}
+	a.optsOpen = false
+	if err := a.saveConfig(c); err != nil {
+		a.show("选项已保存，但写入配置失败：" + err.Error())
+		return
+	}
+	a.show("选项已保存")
+}
+
+// loadConfig 启动时从配置文件回填：探测参数写进引擎，KEY 记入内存。
+// 取值范围与 applyOptions 相同，非法值直接忽略维持默认。
+func (a *App) loadConfig() {
+	if a.cfgPath == "" {
+		return
+	}
+	kv := config.Read(a.cfgPath)
+	c := a.eng.GetConfig()
+	if iv, err := strconv.ParseFloat(kv["interval"], 64); err == nil && iv >= engine.MinIntervalSec && iv <= engine.MaxIntervalSec {
+		c.IntervalMS = int(iv*1000 + 0.5)
+	}
+	if v, err := strconv.Atoi(kv["size"]); err == nil && v >= engine.MinSize && v <= engine.MaxSize {
+		c.Size = v
+	}
+	if v, err := strconv.Atoi(kv["max_rows"]); err == nil && v >= 1 && v <= engine.MaxHops {
+		c.MaxRows = v
+	}
+	if v := kv["resolve"]; v == "0" || v == "1" {
+		c.Resolve = v == "1"
+	}
+	a.eng.SetConfig(c)
+	a.geoKey = strings.TrimSpace(kv["geo_key"])
+	a.installedRelease = strings.TrimSpace(kv["installed_release"])
+	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
+}
+
+// saveConfig 保存选项时全量落盘。cfgPath 为空（解析失败或离屏测试环境）时跳过。
+func (a *App) saveConfig(c engine.Config) error {
+	if a.cfgPath == "" {
+		return nil
+	}
+	resolve := "0"
+	if c.Resolve {
+		resolve = "1"
+	}
+	return config.Write(a.cfgPath, map[string]string{
+		// 'f', -1 取最短往返表示：固定 1 位小数会把 0.15s 有损截断成 0.1，
+		// 重启后用户设置被静默改写
+		"interval":             strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', -1, 64),
+		"size":                 strconv.Itoa(c.Size),
+		"max_rows":             strconv.Itoa(c.MaxRows),
+		"resolve":              resolve,
+		"geo_key":              a.geoKey,
+		"installed_release":    a.installedRelease,
+		"installed_release_at": a.installedReleaseAt,
+	})
+}
+
+// hostFull 主机名的完整文本（悬停提示与复制/导出的 TSV 共用同一口径）
+func hostFull(r engine.Row) string {
+	switch {
+	case r.IP != "" && r.Name != "":
+		return r.Name + " (" + r.IP + ")"
+	case r.IP != "":
+		return r.IP
+	case r.Err != "":
+		return r.Err
+	default:
+		return "主机没有响应"
+	}
+}

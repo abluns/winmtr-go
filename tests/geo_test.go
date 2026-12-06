@@ -1,9 +1,9 @@
 //go:build windows
 
-// 归属地查询的离线回归：用 RoundTripper 注入拦下对 geoAPI 的请求，全程不联网。
-// 覆盖审查点名的三块核心——信封解析与拼接、保留地址不发请求、「每 IP 只查一次」
-// 的防滥用约束（含查询在后台进行期间不被重复触发）。
-package main
+// 归属地查询的离线回归：用 RoundTripper 注入拦下对接口的请求，全程不联网。
+// 覆盖信封解析与拼接、保留地址不发请求、「每 IP 只查一次」的防滥用约束
+// （含查询在后台进行期间不被重复触发）。
+package tests
 
 import (
 	"io"
@@ -12,19 +12,21 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/abluns/winmtr-go/internal/geo"
 )
 
-// rtFunc 把函数伪装成 RoundTripper，替换 geoHTTP 后请求根本不出进程
+// rtFunc 把函数伪装成 RoundTripper，替换 Client 后请求根本不出进程
 type rtFunc func(*http.Request) (*http.Response, error)
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// swapHTTP 换掉 geoHTTP，返回还原函数（测试非并行，直接换全局即可）
+// swapHTTP 换掉 Client，返回还原函数（测试非并行，直接换全局即可）
 func swapHTTP(t *testing.T, f rtFunc) {
 	t.Helper()
-	old := geoHTTP
-	geoHTTP = &http.Client{Transport: f}
-	t.Cleanup(func() { geoHTTP = old })
+	old := geo.Client
+	geo.Client = &http.Client{Transport: f}
+	t.Cleanup(func() { geo.Client = old })
 }
 
 // envelopeResponse 200 + 统一信封的固定响应
@@ -40,7 +42,7 @@ func TestGeoQueryParsesEnvelope(t *testing.T) {
 		got = r
 		return envelopeResponse(`{"code":200,"message":"查询成功","data":{"country":"中国","province":"浙江省","city":"杭州","district":"","isp":"阿里巴巴"}}`)
 	}))
-	loc := geoQuery("sk_geo_test", "223.5.5.5")
+	loc := geo.Query("sk_geo_test", "223.5.5.5")
 	if want := "中国 浙江省 杭州 阿里巴巴"; loc != want {
 		t.Fatalf("拼接结果 = %q，期望 %q（空 district 应被过滤）", loc, want)
 	}
@@ -69,7 +71,7 @@ func TestGeoQueryFailureReturnsEmpty(t *testing.T) {
 		swapHTTP(t, rtFunc(func(r *http.Request) (*http.Response, error) {
 			return envelopeResponse(body)
 		}))
-		if loc := geoQuery("sk_geo_test", "8.8.8.8"); loc != "" {
+		if loc := geo.Query("sk_geo_test", "8.8.8.8"); loc != "" {
 			t.Fatalf("响应 %q 应判失败返回空串，得到 %q", body, loc)
 		}
 	}
@@ -90,12 +92,12 @@ func TestGeoEnsureOnlyOnce(t *testing.T) {
 		<-done // 挂住首个查询，模拟慢接口
 		return envelopeResponse(`{"code":200,"message":"查询成功","data":{"country":"美国"}}`)
 	}))
-	g := geoCache{}
+	g := geo.Cache{}
 
-	g.ensure("8.8.8.8", "sk_geo_test") // 发起查询
+	g.Ensure("8.8.8.8", "sk_geo_test") // 发起查询
 	<-started                          // 请求已出、响应尚未回来
-	g.ensure("8.8.8.8", "sk_geo_test") // 后台查询进行中再触发两次
-	g.ensure("8.8.8.8", "sk_geo_test")
+	g.Ensure("8.8.8.8", "sk_geo_test") // 后台查询进行中再触发两次
+	g.Ensure("8.8.8.8", "sk_geo_test")
 	close(done) // 放行响应
 
 	select {
@@ -106,22 +108,22 @@ func TestGeoEnsureOnlyOnce(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("同一 IP 共发出 %d 次请求，期望 1", n)
 	}
-	if loc := g.text("8.8.8.8"); loc != "美国" {
+	if loc := g.Text("8.8.8.8"); loc != "美国" {
 		t.Fatalf("缓存文本 = %q，期望 %q", loc, "美国")
 	}
 	// 失败也按无结果缓存：结果落地后再触发不得重发
-	g.ensure("8.8.8.8", "sk_geo_test")
+	g.Ensure("8.8.8.8", "sk_geo_test")
 	if n := calls.Load(); n != 1 {
-		t.Fatalf("结果落地后再次 ensure 又发了请求（共 %d 次），缓存去重失效", n)
+		t.Fatalf("结果落地后再次触发又发了请求（共 %d 次），缓存去重失效", n)
 	}
 }
 
 // waitWrite 轮询直到缓存里 8.8.8.8 出现非空结果（写回发生在后台 goroutine）
-func waitWrite(g *geoCache) <-chan struct{} {
+func waitWrite(g *geo.Cache) <-chan struct{} {
 	ch := make(chan struct{})
 	go func() {
 		for i := 0; i < 200; i++ {
-			if g.text("8.8.8.8") != "未知" {
+			if g.Text("8.8.8.8") != "未知" {
 				close(ch)
 				return
 			}
@@ -140,20 +142,20 @@ func TestGeoEnsureReservedSkipsRequest(t *testing.T) {
 		calls.Add(1)
 		return envelopeResponse(`{"code":200,"message":"查询成功","data":{"country":"中国"}}`)
 	}))
-	g := geoCache{}
+	g := geo.Cache{}
 	for _, c := range []struct{ ip, want string }{
 		{"192.168.1.1", "局域网"},
 		{"169.254.1.1", "局域网"},
 		{"127.0.0.1", "本机"},
 	} {
-		g.ensure(c.ip, "sk_geo_test")
-		if loc := g.text(c.ip); loc != c.want {
+		g.Ensure(c.ip, "sk_geo_test")
+		if loc := g.Text(c.ip); loc != c.want {
 			t.Fatalf("保留地址 %s 应显示「%s」，得到 %q", c.ip, c.want, loc)
 		}
 	}
 	// 无 KEY：保留地址的本地判定不依赖 KEY，依旧出标签
-	g.ensure("192.168.0.1", "")
-	if loc := g.text("192.168.0.1"); loc != "局域网" {
+	g.Ensure("192.168.0.1", "")
+	if loc := g.Text("192.168.0.1"); loc != "局域网" {
 		t.Fatalf("未配 KEY 的网关地址应显示「局域网」，得到 %q", loc)
 	}
 	if n := calls.Load(); n != 0 {
@@ -168,9 +170,9 @@ func TestGeoEnsureNoKey(t *testing.T) {
 		calls.Add(1)
 		return envelopeResponse(`{"code":200,"message":"查询成功","data":{"country":"中国"}}`)
 	}))
-	g := geoCache{}
-	g.ensure("8.8.8.8", "")
-	if loc := g.text("8.8.8.8"); loc != "未知" {
+	g := geo.Cache{}
+	g.Ensure("8.8.8.8", "")
+	if loc := g.Text("8.8.8.8"); loc != "未知" {
 		t.Fatalf("未配 KEY 应显示「未知」，得到 %q", loc)
 	}
 	if n := calls.Load(); n != 0 {

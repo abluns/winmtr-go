@@ -5,5 +5,15 @@
 *.test
 *.out
 
+# 构建产物：build.py 输出到 bin/，go build . 默认落在根目录
+bin/
+/winmtr-go.exe
+*.sha256
+
+# 离屏快照输出
+shots/
+
 # WorkBuddy 本地工作区数据
 .workbuddy/
+.zcode/
+.opencode/

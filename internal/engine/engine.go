@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package engine
 
 import (
 	"context"
@@ -17,7 +17,9 @@ import (
 )
 
 const (
-	maxHops      = 30
+	// MaxHops 单次探测的最大跳数，同 WinMTR；也是「列表中的最大主机数」的上限。
+	MaxHops = 30
+
 	probeTimeout = time.Second // 单个探测包超时
 	ipflagDF     = 0x02        // IPFLAG_DONT_FRAGMENT，同 WinMTR
 )
@@ -27,31 +29,31 @@ const (
 const (
 	minIntervalMS  = 100   // 探测间隔下限（毫秒）
 	maxIntervalMS  = 10000 // 探测间隔上限（毫秒）
-	minIntervalSec = minIntervalMS / 1000.0
-	maxIntervalSec = maxIntervalMS / 1000.0
-	minSize        = 1
-	maxSize        = 1024
+	MinIntervalSec = minIntervalMS / 1000.0
+	MaxIntervalSec = maxIntervalMS / 1000.0
+	MinSize        = 1
+	MaxSize        = 1024
 )
 
 // Config 运行参数，对应 WinMTR「选项」对话框；运行中可改，即时生效
 type Config struct {
 	IntervalMS int  // 相邻探测包间隔（毫秒），默认 1000
 	Size       int  // Ping大小（字节），默认 64
-	MaxRows    int  // 列表中的最大主机数，默认 30（上限即 maxHops）
+	MaxRows    int  // 列表中的最大主机数，默认 30（上限即 MaxHops）
 	Resolve    bool // 解析名称
 }
 
 // DefaultConfig 返回与 WinMTR 默认值一致的运行参数。
 func DefaultConfig() Config {
-	return Config{IntervalMS: 1000, Size: 64, MaxRows: maxHops, Resolve: true}
+	return Config{IntervalMS: 1000, Size: 64, MaxRows: MaxHops, Resolve: true}
 }
 
 // sanitize 约束到合法范围，避免异常值打爆探测。最大主机数不可能超过探测跳数，
-// 上限取 maxHops，免得选项里填 128 却只生效 30 行。
+// 上限取 MaxHops，免得选项里填 128 却只生效 30 行。
 func (c Config) sanitize() Config {
 	c.IntervalMS = min(max(c.IntervalMS, minIntervalMS), maxIntervalMS)
-	c.Size = min(max(c.Size, minSize), maxSize)
-	c.MaxRows = min(max(c.MaxRows, 1), maxHops)
+	c.Size = min(max(c.Size, MinSize), MaxSize)
+	c.MaxRows = min(max(c.MaxRows, 1), MaxHops)
 	return c
 }
 
@@ -198,7 +200,7 @@ var errRunning = errors.New("跟踪已在进行中")
 // Engine 探测引擎：每 TTL 一个常驻 goroutine 并发探测，聚合各跳统计与运行状态。
 type Engine struct {
 	mu      sync.Mutex
-	hops    [maxHops]*hopStats
+	hops    [MaxHops]*hopStats
 	maxHop  int // 当前已知路径长度，同 WinMTR 的 GetMax()
 	target  string
 	destIP  net.IP
@@ -215,7 +217,7 @@ type Engine struct {
 
 // NewEngine 创建空闲状态的探测引擎，使用 DefaultConfig 作为初始参数。
 func NewEngine() *Engine {
-	return &Engine{maxHop: maxHops, done: make(chan struct{}), cfg: DefaultConfig()}
+	return &Engine{maxHop: MaxHops, done: make(chan struct{}), cfg: DefaultConfig()}
 }
 
 // GetConfig 返回当前运行参数的副本。
@@ -278,19 +280,19 @@ func (e *Engine) Start(host string) error {
 	done := make(chan struct{}) // 局部变量：关闭的永远是本轮自己的通道
 	e.runID++
 	id := e.runID
-	e.target = extractHost(host)
+	e.target = ExtractHost(host)
 	e.destIP = dest
 	e.running = true
 	e.cancel = cancel
 	e.done = done
-	e.maxHop = maxHops
-	e.hops = [maxHops]*hopStats{}
+	e.maxHop = MaxHops
+	e.hops = [MaxHops]*hopStats{}
 	e.probes = 0
 	e.mu.Unlock()
 
 	// 同 WinMTR：每个 TTL 一个常驻 goroutine，并发探测
 	var wg sync.WaitGroup
-	for ttl := 1; ttl <= maxHops; ttl++ {
+	for ttl := 1; ttl <= MaxHops; ttl++ {
 		wg.Add(1)
 		go func(t int) {
 			defer wg.Done()
@@ -336,7 +338,7 @@ func (e *Engine) Stop() {
 func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.hops = [maxHops]*hopStats{}
+	e.hops = [MaxHops]*hopStats{}
 	e.probes = 0
 }
 
@@ -517,9 +519,9 @@ func (e *Engine) resolveHost(id uint64, slot int, ip net.IP) {
 	e.mu.Unlock()
 }
 
-// extractHost 从用户输入中提取主机名/IP：容忍 http(s):// 前缀、端口、路径等冗余部分，
+// ExtractHost 从用户输入中提取主机名/IP：容忍 http(s):// 前缀、端口、路径等冗余部分，
 // 如 "http://118.196.53.240:8005/" → "118.196.53.240"、"example.com/path" → "example.com"
-func extractHost(input string) string {
+func ExtractHost(input string) string {
 	s := strings.TrimSpace(input)
 	if s == "" {
 		return ""
@@ -535,7 +537,7 @@ func extractHost(input string) string {
 }
 
 func resolveIPv4(host string) (net.IP, error) {
-	host = extractHost(host)
+	host = ExtractHost(host)
 	if ip := net.ParseIP(host); ip != nil {
 		if v4 := ip.To4(); v4 != nil {
 			return v4, nil
@@ -575,7 +577,7 @@ type Row struct {
 func (e *Engine) Snapshot() []Row {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rows := make([]Row, 0, maxHops)
+	rows := make([]Row, 0, MaxHops)
 	maxRows := e.cfg.MaxRows
 	for i, h := range e.hops {
 		// 只显示到当前已知路径长度，且不超过「列表中的最大主机数」（同 WinMTR）

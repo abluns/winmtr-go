@@ -2,18 +2,19 @@
 
 WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windows IP Helper 的 `IcmpSendEcho`，与原版 WinMTR 及系统 tracert 完全相同的探测机制，实时统计每一跳的丢包率与延迟。
 
-单文件二进制交付，无运行时依赖。界面由 Gio（gioui.org）纯 Go 自绘：无 CGo，不依赖外部运行时。
+单文件二进制交付，无运行时依赖。界面由 MyGo（github.com/egoist/mygo）native UI 纯 Go 自绘：无 CGo、无浏览器内核，不依赖外部运行时。
 
 ## 功能
 
 - 30 跳并发探测，每 TTL 一个常驻 goroutine，逐跳实时统计：丢包率、发送/接收、最佳/平均/最差/最近延迟
 - 目标输入宽容：直接粘贴 `http://218.85.152.99:8080/`、`https://example.com/path`、`example.com:8005` 均可，自动提取主机名/IP，协议、端口、路径不影响解析
-- 高 DPI 适配：Gio 线程级 PerMonitorV2，窗口尺寸与字号随系统 DPI 缩放
+- 高 DPI 适配：窗口尺寸与字号随系统 DPI 缩放
 - 运行参数可调（选项对话框，即时生效）：探测间隔 0.1~10 秒、Ping 大小 1~1024 字节、列表最大主机数（1~30）、是否反向解析主机名
-- 选项持久化：全部选项自动保存到 `%AppData%\winmtr-go\config.ini`（纯文本 INI，可手工编辑），重启免重填
+- 选项持久化：全部选项自动保存到 `%AppData%\winmtr-go\config.toml`（TOML，可手工编辑），重启免重填
 - 归属地列：主机名后显示每跳 IP 归属地（国家/省/市/区县/运营商，数据源 aimole `/api/v1/ip`，需在选项中配置 API Key）；保留地址本地标注「局域网 / 本机」，不耗配额；每个 IP 全程只查一次，探测跑多久都不会重复请求
 - 结果一键复制（TSV，可直接粘贴进 Excel）或导出 txt
 - 统计可随时一键重置
+- 自动更新：启动时静默检查 GitCode 发行版，页脚显示更新状态；有新版本时点击下载、校验 SHA256 后由辅助进程覆盖并重启
 - 路径变化自动重置该跳统计，与 WinMTR 行为一致
 
 ## 系统要求
@@ -24,18 +25,22 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 ## 使用
 
-双击 `WinMTR-Go.exe` 打开图形界面，输入目标主机（域名或 IPv4，也接受带协议/端口的 URL），点击「开始」。
+双击 `bin/winmtr-go.exe` 打开图形界面，输入目标主机（域名或 IPv4，也接受带协议/端口的 URL），点击「开始」。
 
-首次使用归属地列：打开「选项」，填入 aimole 的 API Key（获取与文档见 https://www.aimole.cn/docs ）后保存即可；未配置时归属地列显示「未知」，局域网网关跳不受影响、照常标注。API Key 以明文保存在 `config.ini`，请勿在共享机器上使用长期有效的 Key。
+首次使用归属地列：打开「选项」，填入 aimole 的 API Key（获取与文档见 https://www.aimole.cn/docs ）后保存即可；未配置时归属地列显示「未知」，局域网网关跳不受影响、照常标注。API Key 以明文保存在 `config.toml`，请勿在共享机器上使用长期有效的 Key。
 
-选项与许可证对话框可按 `Esc` 关闭。
+选项对话框可按 `Esc` 关闭。
 
 ## 构建
 
-需要 Go 1.27+。推荐直接运行仓库根目录的 `build.cmd`（已带必要参数），或手工：
+需要 Go 1.27+ 与 Python 3.8+。推荐直接运行仓库根目录的 `build.py`（环境检查、依赖校验、格式/静态检查、单元测试、编译与 SHA256 一条龙），或手工：
 
 ```
-go build -trimpath -ldflags "-s -w -H=windowsgui" -o WinMTR-Go.exe .
+python build.py                # 版本号取自 internal/ui/app.go
+python build.py 0.2.1          # 指定版本号
+python build.py --fix          # 先自动 gofmt/goimports
+python build.py --check        # 只跑检查与测试
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.0" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -48,36 +53,34 @@ go vet ./...
 go test ./...
 ```
 
-图标由 `rsrc.syso` 提供（构建时自动链接）。若修改了 `icon.ico`，需重新生成后再构建：
+图标由 `rsrc_windows_amd64.syso` 提供（构建时自动链接进 PE 资源节）。若修改了 `assets/icon.ico`，需重新生成后再构建：
 
 ```
-go run github.com/akavel/rsrc@latest -ico icon.ico -o rsrc.syso
+go run github.com/akavel/rsrc@latest -ico assets/icon.ico -o rsrc_windows_amd64.syso
 ```
 
-开发用离屏快照（headless 渲染界面 PNG，用于评审/自查，不走 PrintWindow）：
+开发用离屏快照（headless 渲染界面 PNG，用于评审/自查，不走 PrintWindow）。
+作为测试运行，默认跳过；设置 `WINMTR_SHOT_DIR` 才生成（相对路径以 `tests/` 为基准）：
 
 ```
-WinMTR-Go.exe --shot <输出目录>
+WINMTR_SHOT_DIR=../shots go test ./tests -run TestShot -v
 ```
 
 ## 项目结构
 
 ```
-main.go               程序入口、窗口生命周期、快照/事件循环
-ui.go                 Gio 界面：表格、表头拖宽、选项对话框、tooltip
-native.go             Win32 交互：窗口图标、保存对话框、浏览器跳转（裸 syscall，无 CGo）
-trace.go              探测引擎：IcmpSendEcho 封装、统计、主机名提取
-geo.go                归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
-config.go             INI 配置读写（%AppData%\winmtr-go\config.ini，纯 stdlib）
-shot.go               --shot 离屏渲染快照（开发用）
-icon.ico              图标源文件
-rsrc.syso             编译时自动链接的资源对象（图标）
-build.cmd             构建脚本
-LICENSE               许可证全文（MIT + Commons Clause，构建时嵌入二进制）
-main_test.go          离屏回归测试（布局坐标、交互、配置往返）
-trace_test.go         探测引擎回归测试（路径切换统计、runID 丢弃迟到回写、参数收敛）
-geo_test.go           归属地离线回归测试（注入 RoundTripper，不联网）
-extract_host_test.go  主机名提取的单元测试
+main.go                     程序入口：窗口创建、启动参数、更新辅助进程分支
+icon.go                     图标资源：嵌入 ICO，交给 internal/ui 解码
+build.py                    一键构建脚本（检查、测试、编译、SHA256）
+assets/icon.ico             图标源文件
+rsrc_windows_amd64.syso     编译时自动链接的资源对象（exe 文件图标）
+internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机名提取
+internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
+internal/config/            TOML 配置读写（%AppData%\winmtr-go\config.toml）
+internal/ui/                MyGo 界面：主题、标题栏、控制卡、表格、对话框、toast、更新入口
+internal/update/            GitCode 发行版检查、下载校验（SHA256）与覆盖重启
+tests/                      全部单元测试（引擎、归属地、界面、配置、更新模块）
+tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR 后运行）
 ```
 
 ## 技术说明
@@ -86,6 +89,11 @@ extract_host_test.go  主机名提取的单元测试
 - 仅 IPv4 目标；`IP_SUCCESS` 与 `IP_TTL_EXPIRED_TRANSIT` 计为有效回应，判定逻辑与 WinMTR 一致
 - 归属地接口不做本地节流：请求频率上限由接口按 Key 等级执行，本程序只以 IP 级缓存保证不重复请求
 
-## 许可证
+## 自动更新
 
-MIT + Commons Clause：在 MIT 的基础上追加 Commons Clause v1.0 条件——不得收费销售本软件，也不得以其为核心价值提供收费服务（含托管、咨询/支持）；个人使用、修改与非商业分发不受影响。完整文本见根目录 `LICENSE`，程序内点击页脚「MIT + Commons Clause」可随时查看。
+启动时会静默检查 GitCode 发行版（`https://api.gitcode.com/api/v5/repos/abluns/winmtr-go/releases/latest`），失败不影响使用，页脚版本号后显示状态：`检查更新` / `正在检查更新…` / `已是最新版本` / `发现新版本 x.y.z，点击下载更新`。
+
+- 点击状态文字：有更新时弹确认框，否则重新检查
+- 下载到系统临时目录，优先用 GitCode 附件的 `sha256` digest，没有时回退 `.sha256` 文件；两者都没有则拒绝更新
+- 校验通过后启动辅助进程，等主程序退出再原子覆盖 exe 并重启；安装记录写入 `config.toml` 的 `installed_release` / `installed_release_at`，同版本重发（时间更晚）才提示，避免同一版本反复打扰
+- 发行版约定：tag 为 `v<版本号>`，附带 `winmtr-go.exe` 与 `winmtr-go.exe.sha256`（`build.py` 构建时自动生成后者）

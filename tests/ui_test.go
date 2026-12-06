@@ -1,0 +1,196 @@
+//go:build windows
+
+// 界面黑盒回归：MyGo ui.Tester 无窗口运行视图，只经导出 API 与可见文本
+// 断言，不镜像内部状态。
+package tests
+
+import (
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/abluns/winmtr-go/internal/engine"
+	winui "github.com/abluns/winmtr-go/internal/ui"
+)
+
+// newTestApp 构造离屏 App：配置指向临时目录，不读写真实 %AppData%
+func newTestApp(t *testing.T) *winui.App {
+	t.Helper()
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("Home", t.TempDir())
+	a := winui.NewApp()
+	return a
+}
+
+// optsOpen 选项对话框是否打开：表单标签只出现在选项对话框内
+func optsOpen(tt *ui.Tester) bool { return tt.HasText("间隔（秒）：") }
+
+func TestViewRendersTitleAndButtons(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	for _, txt := range []string{"WinMTR", "已停止", "选项", "复制", "导出", "重置", "采用 Go + MyGo 开发", "检查更新"} {
+		if !tt.HasText(txt) {
+			t.Errorf("view should show %q, texts: %v", txt, tt.Texts())
+		}
+	}
+	// 无窗口环境下点击更新入口不应崩（win 为 nil 时静默不检查）。
+	if err := tt.Click("检查更新"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOptionsSaveKeepsConfigAndCancelCloses(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if !optsOpen(tt) {
+		t.Fatal("options dialog should open")
+	}
+	// 直接保存：回填的默认值必须原样落进引擎（回填坏值会被校验拦下弹 toast）
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if optsOpen(tt) {
+		t.Error("save should close the dialog")
+	}
+	if !tt.HasText("选项已保存") {
+		t.Errorf("expected saved toast, texts: %v", tt.Texts())
+	}
+	c := a.Engine().GetConfig()
+	if c.IntervalMS != 1000 || c.Size != 64 || c.MaxRows != 30 || !c.Resolve {
+		t.Errorf("config changed after saving defaults: %+v", c)
+	}
+
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if optsOpen(tt) {
+		t.Error("cancel should close the dialog")
+	}
+}
+
+func TestApplyOptionsValidatesRanges(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	// 点进「间隔」输入框（按原生命名聚焦），全选后键入越界值
+	if err := tt.Click("间隔输入"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Type("99")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("间隔需在") {
+		t.Errorf("expected range toast, texts: %v", tt.Texts())
+	}
+	if !optsOpen(tt) {
+		t.Error("invalid input should keep the dialog open")
+	}
+
+	// 合法值走保存路径：重新聚焦输入框（上一轮焦点落在保存按钮上）
+	if err := tt.Click("间隔输入"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Type("0.15")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if optsOpen(tt) || !tt.HasText("选项已保存") {
+		t.Error("valid input should save and close")
+	}
+	if c := a.Engine().GetConfig(); c.IntervalMS != 150 {
+		t.Errorf("IntervalMS = %d, want 150", c.IntervalMS)
+	}
+}
+
+func TestEscapeClosesDialogs(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if !optsOpen(tt) {
+		t.Fatal("dialog should be open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if optsOpen(tt) {
+		t.Error("escape should close the dialog")
+	}
+}
+
+func TestCopyEmptyShowsToast(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	if err := tt.Click("复制"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("暂无数据") {
+		t.Errorf("expected toast, texts: %v", tt.Texts())
+	}
+}
+
+func TestTableRendersRows(t *testing.T) {
+	a := newTestApp(t)
+	e := a.Engine()
+	c := engine.DefaultConfig()
+	c.Resolve = false // 注入的是文档保留地址，不发真实反向解析
+	e.SetConfig(c)
+	id := e.BeginRun()
+	e.InjectProbe(id, 1, net.IPv4(93, 184, 216, 34).To4(), 2*time.Millisecond)
+	e.InjectProbe(id, 2, net.IPv4(1, 1, 1, 1).To4(), 3*time.Millisecond)
+	e.InjectMiss(id, 2, "") // 第 2 跳丢一半
+	e.InjectMiss(id, 3, "目标主机不可达。")
+	a.Refresh()
+
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	for _, txt := range []string{"93.184.216.34", "1.1.1.1", "0.00%", "50.00%", "100.00%", "目标主机不可达。", "归属地"} {
+		if !tt.HasText(txt) {
+			t.Errorf("table should show %q, texts: %v", txt, tt.Texts())
+		}
+	}
+}
+
+// TestStatusPillReflectsRunning 回环探测一跳，验证运行状态胶囊的实时文案。
+// 依赖本机 ICMP（普通用户即可）；沙箱禁 ping 时跳过。
+func TestStatusPillReflectsRunning(t *testing.T) {
+	a := newTestApp(t)
+	if err := a.StartSync("127.0.0.1"); err != nil {
+		t.Skipf("回环探测不可用：%v", err)
+	}
+	defer a.StopEngine()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.Refresh()
+		if len(a.Engine().Snapshot()) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	a.Refresh()
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	want := "运行中 · 127.0.0.1 (127.0.0.1)"
+	found := false
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, want) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("pill text missing, texts: %v", tt.Texts())
+	}
+}
