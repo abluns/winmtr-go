@@ -28,6 +28,8 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 双击 `bin/winmtr-go.exe` 打开图形界面，输入目标主机（域名或 IPv4，也接受带协议/端口的 URL），点击「开始」。
 
+探测进行中，标题栏右侧显示「运行中 · 目标 (IP) · 已发送 N 个探测包」；停止后不再常驻状态文字，结束提示由系统级 toast 统一弹出，与复制、导出等提示一致。
+
 首次使用归属地列：打开「选项」，填入 aimole 的 API Key（获取与文档见 https://www.aimole.cn/docs ）后保存即可；未配置时归属地列显示「未知」，局域网网关跳不受影响、照常标注。API Key 以明文保存在 `config.toml`，请勿在共享机器上使用长期有效的 Key。
 
 选项对话框可按 `Esc` 关闭。
@@ -38,10 +40,10 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 ```
 python build.py                # 版本号取自 internal/ui/app.go
-python build.py 0.2.1          # 指定版本号
+python build.py 0.2.3          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.1" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.2" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。

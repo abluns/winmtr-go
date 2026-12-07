@@ -29,8 +29,10 @@ const (
 	authorURL = "https://www.aimole.cn"
 	// techStack 页脚右侧的开发技术栈标注
 	techStack = "采用 Go + MyGo 开发"
-	// WinWidth / WinHeight 窗口默认尺寸（dp），最小尺寸锁在默认窗口大小
-	WinWidth  = 780
+	// WinWidth / WinHeight 窗口默认尺寸（dp）。宽度需容下表格最小列宽
+	// （632 固定列 + 主机名 120）加卡片左右外边距与 1px 描边，否则一打开
+	// 结果区就出现横向滚动条；最小尺寸锁在默认窗口大小。
+	WinWidth  = 800
 	WinHeight = 560
 	// TitleBarHeight 标题栏高度（dp）；原生隐藏标题栏下由系统窗口按钮填充，
 	// 自绘区据此对齐，与系统按钮同一条基线。
@@ -38,7 +40,7 @@ const (
 )
 
 // appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
-var appVersion = "0.2.1"
+var appVersion = "0.2.2"
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {
@@ -217,7 +219,11 @@ func (a *App) geoRefresh(rows []engine.Row) {
 // 快照自然跟上。
 func (a *App) toggle() {
 	if a.eng.Running() {
-		go a.eng.Stop()
+		go func() {
+			a.eng.Stop()
+			// 停止后标题栏不再常驻状态文字，结束提示统一走原生 toast
+			a.notify("已停止")
+		}()
 		return
 	}
 	target := strings.TrimSpace(a.target)

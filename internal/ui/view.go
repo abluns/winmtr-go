@@ -60,22 +60,21 @@ func (a *App) titleText(c *ui.Context) {
 	})
 }
 
-// statusText 标题栏状态文字：纯原生 Text，不加底色；运行中按主题成功色着色，
-// 停止时用次要文字色。
+// statusText 标题栏状态文字：只在探测进行中显示（原生 Text，不加底色），
+// 停止时不常驻任何文字，由原生 toast 统一提示。
 func (a *App) statusText(c *ui.Context) {
-	txt := "已停止"
-	color := c.Theme().TextMuted
-	if a.snap.running {
-		txt = fmt.Sprintf("运行中 · %s (%s) · 已发送 %d 个探测包", a.snap.target, a.snap.dest, a.snap.probes)
-		color = c.Theme().Success
+	if !a.snap.running {
+		return
 	}
-	ui.Text(c, txt).FontSize(12).TextColor(color).SingleLine().MaxWidthPercent(60)
+	txt := fmt.Sprintf("运行中 · %s (%s) · 已发送 %d 个探测包", a.snap.target, a.snap.dest, a.snap.probes)
+	ui.Text(c, txt).FontSize(12).TextColor(c.Theme().Success).SingleLine().MaxWidthPercent(60)
 }
 
 // controlBar 控制条：目标输入 + [开始/停止][选项][复制][导出][重置]。
-// 输入框只留主题描边，不填底色，直接铺在窗口底色上。
+// 输入框只留主题描边，不填底色，直接铺在窗口底色上；顶部内边距比其它三边
+// 小，收紧标题栏与输入框行之间的间距（标题栏本身已占满 48dp）。
 func (a *App) controlBar(c *ui.Context) {
-	ui.Row(c).FillWidth().Padding(14).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
+	ui.Row(c).FillWidth().Padding(4, 14, 14, 14).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
 		in := ui.TextInput(c, &a.target).Grow(1).Height(36).
 			Background(ui.Transparent).Placeholder("域名或 IPv4 地址")
 		if in.Submitted() { // 回车提交：触发开始/停止

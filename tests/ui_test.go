@@ -31,10 +31,14 @@ func optsOpen(tt *ui.Tester) bool { return tt.HasText("间隔（秒）：") }
 func TestViewRendersTitleAndButtons(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
-	for _, txt := range []string{"WinMTR", "已停止", "选项", "复制", "导出", "重置", "采用 Go + MyGo 开发", "检查更新"} {
+	for _, txt := range []string{"WinMTR", "选项", "复制", "导出", "重置", "采用 Go + MyGo 开发", "检查更新"} {
 		if !tt.HasText(txt) {
 			t.Errorf("view should show %q, texts: %v", txt, tt.Texts())
 		}
+	}
+	// 停止状态不常驻状态文字（结束提示走原生 toast）
+	if tt.HasText("已停止") {
+		t.Errorf("stopped view should not pin a status text, texts: %v", tt.Texts())
 	}
 	// 无窗口环境下点击更新入口不应崩（win 为 nil 时静默不检查）。
 	if err := tt.Click("检查更新"); err != nil {
