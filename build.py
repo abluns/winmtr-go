@@ -45,7 +45,7 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 APP_VERSION_RE = re.compile(r'var\s+appVersion\s*=\s*"([^"]*)"')
 
 # 从 internal/ui/app.go 读取默认版本，避免版本号散落在两个地方。
-DEFAULT_VERSION = "0.2.2"
+DEFAULT_VERSION = "0.2.3"
 
 STEP_TOTAL = 6
 

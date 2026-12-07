@@ -14,7 +14,7 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 - 归属地列：主机名后显示每跳 IP 归属地（国家/省/市/区县/运营商，数据源 aimole `/api/v1/ip`，需在选项中配置 API Key）；保留地址本地标注「局域网 / 本机」，不耗配额；每个 IP 全程只查一次，探测跑多久都不会重复请求
 - 结果一键复制（TSV，可直接粘贴进 Excel）或导出 txt
 - 统计可随时一键重置
-- 自动更新：启动时静默检查 GitCode 发行版，页脚显示更新状态；有新版本时点击下载、校验 SHA256 后由辅助进程覆盖并重启
+- 手动检查更新：点击页脚「检查更新」查询 GitCode 发行版（30 秒冷却），有新版本时点击下载、校验 SHA256 后由辅助进程覆盖并重启
 - 路径变化自动重置该跳统计，与 WinMTR 行为一致
 - 无响应的跳原样保留在路径中（不跳号、不截断），并区分「请求超时」与「ICMP 请求被拒绝」等真实错误，不会一律误报成主机没有响应
 
@@ -43,7 +43,7 @@ python build.py                # 版本号取自 internal/ui/app.go
 python build.py 0.2.3          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.2" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.3" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -92,11 +92,11 @@ tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR �
 - 仅 IPv4 目标；`IP_SUCCESS` 与 `IP_TTL_EXPIRED_TRANSIT` 计为有效回应，判定逻辑与 WinMTR 一致
 - 归属地接口不做本地节流：请求频率上限由接口按 Key 等级执行，本程序只以 IP 级缓存保证不重复请求
 
-## 自动更新
+## 更新
 
-启动时会静默检查 GitCode 发行版（`https://api.gitcode.com/api/v5/repos/abluns/winmtr-go/releases/latest`），失败不影响使用，页脚版本号后显示状态：`检查更新` / `正在检查更新…` / `已是最新版本` / `发现新版本 x.y.z，点击下载更新`。
+点击页脚「检查更新」时才请求 GitCode 发行版（`https://api.gitcode.com/api/v5/repos/abluns/winmtr-go/releases/latest`），不在启动时自动检查，避免用户量上来后频繁请求触发 GitCode 限流；失败不影响使用，页脚版本号后显示状态：`检查更新` / `正在检查更新…` / `已是最新版本` / `发现新版本 x.y.z，点击下载更新`。
 
-- 点击状态文字：有更新时弹确认框，否则重新检查
+- 点击状态文字：有更新时弹确认框，否则重新检查；两次检查间隔至少 30 秒，冷却期内点击只短暂提示「刚检查过，请稍后再试」，不发起请求
 - 下载到系统临时目录，优先用 GitCode 附件的 `sha256` digest，没有时回退 `.sha256` 文件；两者都没有则拒绝更新
 - 校验通过后启动辅助进程，等主程序退出再原子覆盖 exe 并重启；安装记录写入 `config.toml` 的 `installed_release` / `installed_release_at`，同版本重发（时间更晚）才提示，避免同一版本反复打扰
 - 发行版约定：tag 为 `v<版本号>`，附带 `winmtr-go.exe` 与 `winmtr-go.exe.sha256`（`build.py` 构建时自动生成后者）

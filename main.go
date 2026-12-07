@@ -55,9 +55,6 @@ func main() {
 		}
 		a.Attach(win)
 
-		// 启动时静默检查一次更新；失败只在页脚状态显示，不打扰使用。
-		a.CheckUpdate()
-
 		// 便捷参数：winmtr-go.exe 223.5.5.5 启动即自动开始探测。
 		// 以 '-' 开头的参数是开关而不是目标主机，避免把未知开关当域名去解析。
 		if len(os.Args) > 1 && os.Args[1] != "" && !strings.HasPrefix(os.Args[1], "-") {

@@ -40,7 +40,7 @@ const (
 )
 
 // appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
-var appVersion = "0.2.2"
+var appVersion = "0.2.3"
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {
@@ -89,6 +89,8 @@ type App struct {
 	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
 	updateChecking     bool
 	updateChecked      bool
+	updateLastCheck    time.Time // 上次发起检查的时刻；30 秒冷却防频繁请求触发 GitCode 限流
+	updateHintUntil    time.Time // 冷却期内点击被拒后的提示展示截止时刻
 	updateErr          string
 	updateNoRelease    bool
 	latestRelease      *update.Release

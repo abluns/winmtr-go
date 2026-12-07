@@ -1,6 +1,7 @@
 //go:build windows
 
-// 自动更新：启动时静默检查 GitCode 发行版，页脚展示状态；有更新时下载、
+// 更新检查：点击页脚状态手动检查 GitCode 发行版并展示状态（30 秒冷却，不
+// 在启动时自动检查，避免用户量上来后频繁请求触发 GitCode 限流）；有更新时下载、
 // 校验 SHA256，交给辅助进程覆盖 exe 并重启。网络请求一律在后台 goroutine，
 // 结果经 win.Update 回主线程，界面状态只在主线程读写。
 package ui
@@ -21,11 +22,22 @@ import (
 	"github.com/abluns/winmtr-go/internal/update"
 )
 
-// CheckUpdate 查询最新发行版（启动时与手动点击共用）。失败只在页脚状态显示，不弹框打扰。
+// updateCheckCooldown 两次手动检查更新的最小间隔，防止连点或脚本频繁请求
+// 触发 GitCode API 限流（429）。
+const updateCheckCooldown = 30 * time.Second
+
+// CheckUpdate 点击页脚状态时查询最新发行版。冷却期内重复点击不发起请求，
+// 只短暂提示；失败只在页脚状态显示，不弹框打扰。
 func (a *App) CheckUpdate() {
 	if a.updateChecking || a.win == nil {
 		return
 	}
+	if remain := updateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
+		a.updateHintUntil = time.Now().Add(3 * time.Second)
+		a.win.Invalidate()
+		return
+	}
+	a.updateLastCheck = time.Now()
 	a.updateChecking = true
 	a.updateErr = ""
 	a.win.Invalidate()
@@ -64,6 +76,8 @@ func (a *App) updateStatusText() string {
 		return "正在下载更新…"
 	case a.updateErr != "":
 		return "检查更新失败"
+	case a.updateHintUntil.After(time.Now()):
+		return "刚检查过，请稍后再试"
 	case a.updateNoRelease:
 		return "仓库还没有发布版本"
 	case a.latestRelease != nil && a.updateAvailable:
