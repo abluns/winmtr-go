@@ -19,16 +19,17 @@ func (a *App) View(c *ui.Context) {
 		a.pendingToast = ""
 		c.Toast(msg)
 	}
-	ui.Column(c).Fill().Background(colBg).Children(func() {
+	// 根节点由 MyGo 铺主题背景色，这里不再自铺底色
+	ui.Column(c).Fill().Children(func() {
 		a.titleBar(c)
-		a.controlCard(c)
+		a.controlBar(c)
 		a.tableCard(c)
 		a.footer(c)
 	})
 	a.dialogs(c)
 }
 
-// titleBar 标题栏自绘区：LOGO、标题与状态胶囊；右侧系统窗口按钮区由
+// titleBar 标题栏自绘区：LOGO、标题与状态文字；右侧系统窗口按钮区由
 // c.TitleBar() 让出（最小化/最大化/关闭走 MyGo 原生，支持贴边分屏）。
 func (a *App) titleBar(c *ui.Context) {
 	bar := c.TitleBar()
@@ -38,7 +39,7 @@ func (a *App) titleBar(c *ui.Context) {
 		ui.Box(c).Width(10).Shrink(0)
 		a.titleText(c)
 		ui.Spacer(c)
-		a.statusPill(c)
+		a.statusText(c)
 	})
 }
 
@@ -59,52 +60,67 @@ func (a *App) titleText(c *ui.Context) {
 	})
 }
 
-// statusPill 状态胶囊：MyGo 原生 Badge，运行中绿色、停止灰色。
-func (a *App) statusPill(c *ui.Context) {
+// statusText 标题栏状态文字：纯原生 Text，不加底色；运行中按主题成功色着色，
+// 停止时用次要文字色。
+func (a *App) statusText(c *ui.Context) {
 	txt := "已停止"
+	color := c.Theme().TextMuted
 	if a.snap.running {
 		txt = fmt.Sprintf("运行中 · %s (%s) · 已发送 %d 个探测包", a.snap.target, a.snap.dest, a.snap.probes)
+		color = c.Theme().Success
 	}
-	b := ui.Badge(c, txt).MaxWidthPercent(60)
-	if a.snap.running {
-		b.Background(c.Theme().Success.Alpha(0.14)).TextColor(c.Theme().Success)
-	}
+	ui.Text(c, txt).FontSize(12).TextColor(color).SingleLine().MaxWidthPercent(60)
 }
 
-// controlCard 控制卡：目标输入 + [开始/停止][选项][复制][导出][重置]
-func (a *App) controlCard(c *ui.Context) {
-	ui.Box(c).Margin(0, 14, 0, 14).Shrink(0).Radius(12).Background(c.Theme().Surface).Children(func() {
-		ui.Row(c).FillWidth().Padding(10, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-			in := ui.TextInput(c, &a.target).Grow(1).Height(36).Placeholder("域名或 IPv4 地址")
-			if in.Submitted() { // 回车提交：触发开始/停止
-				a.toggle()
-			}
-			if a.snap.running {
-				ui.Button(c, "停止").Background(c.Theme().Danger).TextColor(c.Theme().AccentText).
-					Height(36).Shrink(0).OnClick(func() { a.toggle() })
-			} else {
-				ui.PrimaryButton(c, "开始").Height(36).Shrink(0).OnClick(func() { a.toggle() })
-			}
-			ui.Button(c, "选项").Height(36).Shrink(0).OnClick(a.openOptions)
-			ui.Button(c, "复制").Height(36).Shrink(0).OnClick(a.copyTSV)
-			ui.Button(c, "导出").Height(36).Shrink(0).OnClick(a.export)
-			ui.Button(c, "重置").Height(36).Shrink(0).OnClick(a.reset)
-		})
+// controlBar 控制条：目标输入 + [开始/停止][选项][复制][导出][重置]。
+// 输入框只留主题描边，不填底色，直接铺在窗口底色上。
+func (a *App) controlBar(c *ui.Context) {
+	ui.Row(c).FillWidth().Padding(14).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
+		in := ui.TextInput(c, &a.target).Grow(1).Height(36).
+			Background(ui.Transparent).Placeholder("域名或 IPv4 地址")
+		if in.Submitted() { // 回车提交：触发开始/停止
+			a.toggle()
+		}
+		if a.snap.running {
+			// 主题没有危险色按钮样式，沿用原生 Button 尺寸并去掉默认描边
+			ui.Button(c, "停止").Background(c.Theme().Danger).BorderWidth(0).
+				TextColor(c.Theme().AccentText).Height(36).Shrink(0).OnClick(func() { a.toggle() })
+		} else {
+			ui.PrimaryButton(c, "开始").Height(36).Shrink(0).OnClick(func() { a.toggle() })
+		}
+		ui.Button(c, "选项").Height(36).Shrink(0).OnClick(a.openOptions)
+		ui.Button(c, "复制").Height(36).Shrink(0).OnClick(a.copyTSV)
+		ui.Button(c, "导出").Height(36).Shrink(0).OnClick(a.export)
+		ui.Button(c, "重置").Height(36).Shrink(0).OnClick(a.reset)
 	})
 }
 
 // footer 页脚：探测间隔/Ping 大小/作者链接/版本与更新状态。
-// 上边距 16dp：表格卡底边与页脚文字之间留出呼吸空间。
+// 分隔符是独立文本元素，间距由所在行的 Gap 提供：文本尾部空格会被排版
+// 吞掉，不能靠 " · " 里的空格留白。
 func (a *App) footer(c *ui.Context) {
-	ui.Row(c).Shrink(0).Margin(16, 18, 12, 18).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, fmt.Sprintf("探测间隔 %d ms · Ping 大小 %d 字节 · 作者：", a.snap.cfg.IntervalMS, a.snap.cfg.Size)).
-			FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
+	muted := c.Theme().TextMuted
+	ui.Row(c).Shrink(0).Margin(8, 18, 10, 18).AlignItems(ui.Center).Gap(4).Children(func() {
+		ui.Text(c, fmt.Sprintf("探测间隔 %d ms", a.snap.cfg.IntervalMS)).
+			FontSize(11).TextColor(muted).SingleLine()
+		footerSep(c)
+		ui.Text(c, fmt.Sprintf("Ping 大小 %d 字节", a.snap.cfg.Size)).
+			FontSize(11).TextColor(muted).SingleLine()
+		footerSep(c)
+		ui.Text(c, "作者：").FontSize(11).TextColor(muted).SingleLine()
 		ui.Link(c, "abluns", authorURL).FontSize(11)
-		ui.Text(c, " · v"+appVersion+" · ").FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
+		footerSep(c)
+		ui.Text(c, "v"+appVersion).FontSize(11).TextColor(muted).SingleLine()
+		footerSep(c)
 		a.updateStatusView(c)
 		ui.Spacer(c)
-		ui.Text(c, techStack).FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
+		ui.Text(c, techStack).FontSize(11).TextColor(muted).SingleLine()
 	})
+}
+
+// footerSep 页脚分隔符
+func footerSep(c *ui.Context) {
+	ui.Text(c, "·").FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
 }
 
 // updateStatusView 页脚更新入口：状态文字 + 可点击。有更新时点击弹确认框，

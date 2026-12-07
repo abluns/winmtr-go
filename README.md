@@ -16,6 +16,7 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 - 统计可随时一键重置
 - 自动更新：启动时静默检查 GitCode 发行版，页脚显示更新状态；有新版本时点击下载、校验 SHA256 后由辅助进程覆盖并重启
 - 路径变化自动重置该跳统计，与 WinMTR 行为一致
+- 无响应的跳原样保留在路径中（不跳号、不截断），并区分「请求超时」与「ICMP 请求被拒绝」等真实错误，不会一律误报成主机没有响应
 
 ## 系统要求
 
@@ -40,7 +41,7 @@ python build.py                # 版本号取自 internal/ui/app.go
 python build.py 0.2.1          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.0" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.1" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -77,7 +78,7 @@ rsrc_windows_amd64.syso     编译时自动链接的资源对象（exe 文件图
 internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机名提取
 internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
 internal/config/            TOML 配置读写（%AppData%\winmtr-go\config.toml）
-internal/ui/                MyGo 界面：主题、标题栏、控制卡、表格、对话框、toast、更新入口
+internal/ui/                MyGo 界面：主题、标题栏、控制条、结果表格、对话框、toast、更新入口
 internal/update/            GitCode 发行版检查、下载校验（SHA256）与覆盖重启
 tests/                      全部单元测试（引擎、归属地、界面、配置、更新模块）
 tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR 后运行）

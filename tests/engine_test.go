@@ -61,6 +61,35 @@ func TestStaleRunDiscarded(t *testing.T) {
 	}
 }
 
+// TestUnresponsiveHopKept 无回应的跳必须和有回应的跳共存于同一张表里：
+// 它是路径上的真实节点，不能被过滤掉，也不能因为后面的跳有数据就被截断。
+func TestUnresponsiveHopKept(t *testing.T) {
+	e := engine.NewEngine()
+	noResolve(e)
+	id := e.BeginRun()
+
+	e.InjectProbe(id, 1, net.IPv4(192, 0, 2, 1).To4(), time.Millisecond)
+	e.InjectMiss(id, 2, "") // 超时：界面显示「主机没有响应」
+	e.InjectProbe(id, 3, net.IPv4(192, 0, 2, 3).To4(), 3*time.Millisecond)
+
+	rows := e.Snapshot()
+	if len(rows) != 3 {
+		t.Fatalf("无回应跳被过滤或截断：得到 %d 行，期望 3 行：%+v", len(rows), rows)
+	}
+	for i, r := range rows {
+		if r.No != i+1 {
+			t.Fatalf("第 %d 行的序号为 %d，跳号被重排", i+1, r.No)
+		}
+	}
+	miss := rows[1]
+	if miss.IP != "" || miss.Sent != 1 || miss.Recv != 0 || miss.Loss != 100 {
+		t.Fatalf("无回应跳统计不对：%+v", miss)
+	}
+	if rows[2].Recv != 1 || rows[2].Last != "3" {
+		t.Fatalf("无回应跳之后的跳数据丢失：%+v", rows[2])
+	}
+}
+
 // TestMaxRowsCappedToHops 最大主机数超过 30 跳没有意义，配置按 MaxHops 收敛，
 // 避免界面显示 128 实际只有 30 行。
 func TestMaxRowsCappedToHops(t *testing.T) {

@@ -45,6 +45,9 @@ func main() {
 			DisableResize:   true,
 			Content:         mygoui.View(a.View),
 		})
+		// Windows 的 DisableResize 会连最大化一起关掉（两者共用窗口样式），
+		// 这里单独把最大化开回来：只放大、不拖拽改尺寸，保住无边框的观感。
+		win.SetMaximizable(true)
 		// 标题栏 LOGO 与任务栏图标；exe 文件图标由 rsrc_windows_amd64.syso 在
 		// 链接期写入 PE 资源节，无需运行时处理
 		if err := win.SetIcon(iconPNG); err != nil {

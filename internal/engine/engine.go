@@ -75,9 +75,28 @@ var (
 
 const invalidHandleValue = ^uintptr(0)
 
+// win32ErrorText 把 IcmpSendEcho 的 GetLastError（Win32 错误码）翻成给用户看的文案。
+// 这类错误表示请求根本没发出去（如被安全软件/系统策略拒绝），必须和「请求超时」
+// 区分开，否则界面上会全部误报成「主机没有响应」。
+func win32ErrorText(status uint32) string {
+	switch status {
+	case 5: // ERROR_ACCESS_DENIED
+		return "访问被拒绝（安全策略拦截了 ICMP 请求）"
+	case 1231: // ERROR_NETWORK_UNREACHABLE
+		return "网络不可达。"
+	case 1232: // ERROR_HOST_UNREACHABLE
+		return "主机不可达。"
+	}
+	return fmt.Sprintf("ICMP 请求失败：%s（错误 %d）", syscall.Errno(status).Error(), status)
+}
+
 // statusText 把目标不可达类的 IP 状态码翻成 WinMTR 风格的错误文案，显示在主机名列。
 // 与 WinMTR 一致：仅 IP_SUCCESS 与 IP_TTL_EXPIRED_TRANSIT 计为有效回应。
 func statusText(status uint32) string {
+	// IP 状态码从 IP_STATUS_BASE(11000) 起；更小的非零值是 Win32 的 GetLastError。
+	if status != 0 && status < ipStatusBase {
+		return win32ErrorText(status)
+	}
 	switch status {
 	case ipStatusBase + 1:
 		return "回复缓冲区太小。"
@@ -166,7 +185,7 @@ func (pr *prober) probe(ttl int, dest net.IP, payload []byte, timeout time.Durat
 	opts[0] = byte(ttl)
 	opts[2] = ipflagDF
 	reply := make([]byte, 40+len(payload)+8) // sizeof(ICMP_ECHO_REPLY) + 数据 + 8
-	n, _, _ := procIcmpSendEcho.Call(
+	n, _, callErr := procIcmpSendEcho.Call(
 		pr.handle,
 		uintptr(binary.LittleEndian.Uint32(dest.To4())), // IPAddr：网络序字节按小端取值
 		uintptr(unsafe.Pointer(&payload[0])),
@@ -177,7 +196,13 @@ func (pr *prober) probe(ttl int, dest net.IP, payload []byte, timeout time.Durat
 		uintptr(timeout.Milliseconds()),
 	)
 	if n == 0 {
-		return icmpReply{status: ipReqTimedOut} // 超时（GetLastError=IP_REQ_TIMEDOUT）或失败
+		// GetLastError 才能区分「请求超时」和「请求压根没发出去」（如访问被拒绝）。
+		// syscall.LazyProc.Call 的 error 恒为 Errno 类型，0 表示没有错误。
+		status := uint32(ipReqTimedOut)
+		if e, ok := callErr.(syscall.Errno); ok && e != 0 {
+			status = uint32(e)
+		}
+		return icmpReply{status: status}
 	}
 	// ICMP_ECHO_REPLY x64 布局：Address@0（网络序 4 字节）、Status@4、RoundTripTime@8（毫秒）
 	status := binary.LittleEndian.Uint32(reply[4:8])

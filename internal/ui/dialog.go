@@ -15,7 +15,8 @@ func (a *App) dialogs(c *ui.Context) {
 	if a.optsOpen {
 		ui.DialogBase(c, &a.optsOpen, func(backdrop, panel ui.Element) {
 			backdrop.Background(c.Theme().Text.Alpha(0.35))
-			panel.Width(400).Radius(14).Background(c.Theme().Surface).Children(func() {
+			styleModalPanel(c, panel, 400)
+			panel.Children(func() {
 				a.optionsBody(c)
 			})
 		})
@@ -40,6 +41,14 @@ func (a *App) dialogs(c *ui.Context) {
 			a.updateDlgOpen = true // 被遮罩/Esc 关掉，立刻恢复
 		}
 	}
+}
+
+// styleModalPanel 模态面板外观：与原生 AlertDialog 一致，主题底色 + 主题圆角
+// + 投影，遮罩由调用方铺。
+func styleModalPanel(c *ui.Context, panel ui.Element, width float32) {
+	t := c.Theme()
+	panel.Width(width).Radius(t.Space(2.5)).Background(t.Background).
+		Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3))
 }
 
 // displayVersion 把 v0.2.0 这类 tag 显示成 0.2.0。
@@ -107,7 +116,9 @@ func (a *App) updateProgressView(c *ui.Context) bool {
 	}
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(c.Theme().Text.Alpha(0.35))
-		panel.Width(420).Radius(14).Padding(16, 18).Background(c.Theme().Surface).Children(func() {
+		styleModalPanel(c, panel, 420)
+		panel.Padding(16, 18)
+		panel.Children(func() {
 			ui.Column(c).Gap(10).Children(func() {
 				ui.Text(c, title).FontSize(14.5).FontWeight(600).SingleLine()
 				ui.Progress(c, a.updateProgressValue())

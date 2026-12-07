@@ -38,7 +38,7 @@ const (
 )
 
 // appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
-var appVersion = "0.2.0"
+var appVersion = "0.2.1"
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {

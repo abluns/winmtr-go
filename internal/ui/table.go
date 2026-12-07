@@ -30,12 +30,14 @@ func tableColumns() []ui.TableColumn {
 	}
 }
 
-// tableCard 表格卡：数据行虚拟化列表；无数据时整块占位
+// tableCard 表格卡：只保留一像素主题描边（不填底色），内部是数据行虚拟化
+// 列表；无数据时整块占位。
 func (a *App) tableCard(c *ui.Context) {
-	ui.Box(c).Margin(10, 14, 0, 14).Grow(1).Radius(12).Background(c.Theme().Surface).Children(func() {
+	t := c.Theme()
+	ui.Box(c).Margin(0, 14, 0, 14).Grow(1).Radius(t.Radius).Border(1, t.Border).Children(func() {
 		if len(a.snap.rows) == 0 {
 			ui.Box(c).Fill().Center().Children(func() {
-				ui.Text(c, "输入目标主机，点击「开始」进行探测").TextColor(c.Theme().TextMuted)
+				ui.Text(c, "输入目标主机，点击「开始」进行探测").TextColor(t.TextMuted)
 			})
 			return
 		}
@@ -94,14 +96,15 @@ func (a *App) hostCell(c *ui.Context, r engine.Row) {
 	}
 }
 
-// lossCell 丢包率徽标：MyGo 原生 Badge，三档主题语义色（成功/警告/危险）。
+// lossCell 丢包率徽标：MyGo 原生 Badge（默认底色），文字按主题语义色分档
+// （成功/警告/危险）。
 func (a *App) lossCell(c *ui.Context, loss float64) {
 	txt := strconv.FormatFloat(loss, 'f', 2, 64) + "%"
-	fg, bg := colOk, colOk.Alpha(0.12)
+	fg := c.Theme().Success
 	if loss > 25 {
-		fg, bg = colBad, colBad.Alpha(0.12)
+		fg = c.Theme().Danger
 	} else if loss > 5 {
-		fg, bg = colWarn, colWarn.Alpha(0.12)
+		fg = c.Theme().Warning
 	}
-	ui.Badge(c, txt).Background(bg).TextColor(fg)
+	ui.Badge(c, txt).TextColor(fg)
 }
