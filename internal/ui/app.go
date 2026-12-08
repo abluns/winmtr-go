@@ -84,6 +84,14 @@ type App struct {
 
 	target string // 目标输入框绑定
 
+	// 查询历史：histPath 为空（目录解析失败或离屏测试）时不读写盘。
+	// hist 最新在前，最多 params.MaxQueryHistory 条；histOpen 是下拉展开
+	// 状态，histIdx 是上下键/悬停高亮的历史项下标，-1 表示无高亮。
+	histPath string
+	hist     []string
+	histOpen bool
+	histIdx  int
+
 	snap snapshot
 	rows mygoui.ListState // 表格的行/列状态（列宽随用户拖拽保存在内存）
 
@@ -108,8 +116,10 @@ type App struct {
 
 // NewApp 构造界面状态：探测引擎与配置加载。
 func NewApp() *App {
-	a := &App{eng: engine.NewEngine(), updateMirrors: params.DefaultMirrors()}
+	a := &App{eng: engine.NewEngine(), updateMirrors: params.DefaultMirrors(), histIdx: -1}
 	a.cfgPath, _ = config.Path() // 解析失败则不读写盘，选项维持默认
+	a.histPath, _ = config.QueryListPath()
+	a.hist = config.ReadQueryList(a.histPath, params.MaxQueryHistory)
 	a.loadConfig()
 	a.updates = update.NewClient(a.updateMirrors)
 	return a
@@ -234,8 +244,119 @@ func (a *App) toggle() {
 		if needKey {
 			a.notify("请配置归属地 API Key")
 		}
+		a.recordQuery(target)
 	}()
 }
+
+// recordQuery 记录一次成功发起的查询：窗口模式下经 win.Update 回主线程
+// 改状态并落盘；离屏与测试没有窗口，直接在当前 goroutine 处理。
+func (a *App) recordQuery(target string) {
+	if a.win != nil {
+		a.win.Update(func() { a.addHistory(target) })
+		return
+	}
+	a.addHistory(target)
+}
+
+// addHistory 目标去重后置顶，超出上限淘汰最旧，随后落盘（主线程调用）。
+// 域名大小写不敏感，同一目标合并并保留最新写法。
+func (a *App) addHistory(target string) {
+	a.hist = append([]string{target}, slices.DeleteFunc(a.hist, func(s string) bool {
+		return strings.EqualFold(s, target)
+	})...)
+	if len(a.hist) > params.MaxQueryHistory {
+		a.hist = a.hist[:params.MaxQueryHistory]
+	}
+	a.closeHist()
+	a.saveHistory()
+}
+
+// clearHistory 清空全部查询记录并落盘（主线程调用）。
+func (a *App) clearHistory() {
+	a.hist = nil
+	a.closeHist()
+	a.saveHistory()
+}
+
+// removeHistory 删除第 i 条历史并落盘（主线程调用）。键盘高亮跟随条目前移，
+// 删掉的正是高亮项时清除高亮。
+func (a *App) removeHistory(i int) {
+	if i < 0 || i >= len(a.hist) {
+		return
+	}
+	a.hist = slices.Delete(a.hist, i, i+1)
+	switch {
+	case a.histIdx == i, len(a.hist) == 0:
+		a.histIdx = -1
+	case a.histIdx > i:
+		a.histIdx--
+	}
+	a.saveHistory()
+}
+
+// closeHist 收起下拉并清除高亮，避免残留的高亮项影响下一次回车提交。
+func (a *App) closeHist() {
+	a.histOpen = false
+	a.histIdx = -1
+}
+
+// saveHistory 历史落盘；失败提示但不回滚内存态，下次保存再试。
+func (a *App) saveHistory() {
+	if a.histPath == "" {
+		return
+	}
+	if err := config.WriteQueryList(a.histPath, a.hist); err != nil {
+		a.show("写入查询记录失败：" + err.Error())
+	}
+}
+
+// submitTarget 回车提交：展开中的高亮历史项优先，否则按输入内容开始探测。
+func (a *App) submitTarget() {
+	if a.histOpen && a.histIdx >= 0 && a.histIdx < len(a.hist) {
+		a.target = a.hist[a.histIdx]
+	}
+	a.closeHist()
+	a.toggle()
+}
+
+// selectHistory 点击选中一条历史：填入目标输入框并收起下拉，不自动开始
+// 探测——是否查询由用户点「开始」决定（主线程调用）。
+func (a *App) selectHistory(i int) {
+	if i < 0 || i >= len(a.hist) {
+		return
+	}
+	a.target = a.hist[i]
+	a.closeHist()
+}
+
+// moveHistHighlight 上下键在历史项间移动高亮：向下停在末项，向上停在
+// 首项；无高亮时向下到首项、向上到末项。没有历史时保持无高亮。
+func (a *App) moveHistHighlight(down bool) {
+	n := len(a.hist)
+	switch {
+	case n == 0:
+		a.histIdx = -1
+	case down:
+		a.histIdx = min(a.histIdx+1, n-1)
+	case a.histIdx < 0:
+		a.histIdx = n - 1
+	default:
+		a.histIdx = max(a.histIdx-1, 0)
+	}
+}
+
+// History 返回当前查询历史（最新在前；测试与展示用）。
+func (a *App) History() []string { return a.hist }
+
+// RecordQuery 记录一次查询目标（去重置顶、截断并落盘）。应用在探测成功
+// 发起后自动调用；导出供离屏与测试使用。
+func (a *App) RecordQuery(target string) { a.addHistory(target) }
+
+// ClearQueryHistory 清空全部查询记录并落盘。
+func (a *App) ClearQueryHistory() { a.clearHistory() }
+
+// RemoveQueryHistory 删除第 i 条查询历史（0 = 最新一条）并落盘。
+func (a *App) RemoveQueryHistory(i int) { a.removeHistory(i) }
 
 // notify 后台 goroutine 弹 toast：经 win.Update 回传主线程改状态。
 func (a *App) notify(msg string) {

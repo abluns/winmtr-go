@@ -26,11 +26,14 @@ const (
 	// TitleBarHeight 标题栏高度（dp）；原生隐藏标题栏下由系统窗口按钮填充，
 	// 自绘区据此对齐，与系统按钮同一条基线。
 	TitleBarHeight = 48
+
+	// MaxQueryHistory 查询历史下拉最多保留的记录条数，超出淘汰最旧。
+	MaxQueryHistory = 10
 )
 
 // AppVersion 当前版本号；发布构建经
 // -X github.com/abluns/winmtr-go/internal/params.AppVersion 注入。
-var AppVersion = "0.2.6"
+var AppVersion = "0.2.7"
 
 // 探测引擎：取值范围与默认值。选项对话框校验、配置文件回填、引擎收敛三处共用
 // 同一组边界，避免调上限时漏改一处导致「能存不能读」。

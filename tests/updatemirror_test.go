@@ -15,7 +15,7 @@ import (
 )
 
 // newMirrorTransport 把所有主机都当作 GitHub：直连走 direct，镜像按顺序指向 mirrors。
-func newMirrorTransport(direct *httptest.Server, mirrors []*httptest.Server, timeout time.Duration) *updatemirror.Transport {
+func newMirrorTransport(_ *httptest.Server, mirrors []*httptest.Server, timeout time.Duration) *updatemirror.Transport {
 	prefixes := make([]string, 0, len(mirrors))
 	for _, m := range mirrors {
 		prefixes = append(prefixes, m.URL+"/")

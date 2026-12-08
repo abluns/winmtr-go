@@ -158,3 +158,44 @@ func TestConfigWriteFailureKeepsOldContent(t *testing.T) {
 		t.Errorf("失败后残留临时文件：%v", names)
 	}
 }
+
+// TestQueryListRoundTrip 查询历史的读写往返：保持顺序、跳过空行、按上限
+// 截断；缺失文件与空路径按无历史处理。
+func TestQueryListRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "querylist.txt")
+	if got := config.ReadQueryList(path, 10); len(got) != 0 {
+		t.Fatalf("缺失文件应返回空，得到 %v", got)
+	}
+	in := []string{"1.1.1.1", "example.com", "demo.test:8080"}
+	if err := config.WriteQueryList(path, in); err != nil {
+		t.Fatalf("WriteQueryList: %v", err)
+	}
+	got := config.ReadQueryList(path, 10)
+	if len(got) != len(in) {
+		t.Fatalf("读回条数 = %d，期望 %d：%v", len(got), len(in), got)
+	}
+	for i := range in {
+		if got[i] != in[i] {
+			t.Errorf("第 %d 条 = %q，期望 %q", i, got[i], in[i])
+		}
+	}
+	// limit 只影响读取条数，文件内容不动
+	if got := config.ReadQueryList(path, 2); len(got) != 2 || got[0] != "1.1.1.1" {
+		t.Errorf("limit 截断错误：%v", got)
+	}
+	// 空行与首尾空白被清洗
+	if err := os.WriteFile(path, []byte("  a.com  \n\nb.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = config.ReadQueryList(path, 10)
+	if len(got) != 2 || got[0] != "a.com" || got[1] != "b.com" {
+		t.Errorf("空行与空白清洗错误：%v", got)
+	}
+	// 空路径（离屏环境）静默跳过
+	if err := config.WriteQueryList("", in); err != nil {
+		t.Errorf("空路径写盘应跳过，得到 %v", err)
+	}
+	if got := config.ReadQueryList("", 10); got != nil {
+		t.Errorf("空路径读取应返回 nil，得到 %v", got)
+	}
+}

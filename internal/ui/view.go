@@ -82,10 +82,8 @@ func (a *App) statusText(c *ui.Context) {
 func (a *App) controlBar(c *ui.Context) {
 	ui.Row(c).FillWidth().Padding(4, 14, 14, 14).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
 		in := ui.TextInput(c, &a.target).Grow(1).Height(36).
-			Background(ui.Transparent).Placeholder("域名或 IPv4 地址")
-		if in.Submitted() { // 回车提交：触发开始/停止
-			a.toggle()
-		}
+			Background(ui.Transparent).Placeholder("域名或 IPv4 地址").Label("目标主机")
+		a.targetInput(c, in)
 		if a.snap.running {
 			// 主题没有危险色按钮样式，沿用原生 Button 尺寸并去掉默认描边
 			ui.Button(c, "停止").Background(c.Theme().Danger).BorderWidth(0).
@@ -98,6 +96,107 @@ func (a *App) controlBar(c *ui.Context) {
 		ui.Button(c, "导出").Height(36).Shrink(0).OnClick(a.export)
 		ui.Button(c, "重置").Height(36).Shrink(0).OnClick(a.reset)
 	})
+}
+
+// targetInput 目标输入框与查询历史下拉：点击输入框、键入或按上下键展开
+// 历史，上下键与鼠标悬停移动高亮，回车按高亮项或输入内容开始探测；点击
+// 一条记录仅填入目标，开始与否由用户点「开始」决定。Escape、点击面板外
+// 或输入框失焦收起。交互对齐 MyGo Combobox 的公开能力。
+func (a *App) targetInput(c *ui.Context, in ui.Element) {
+	// Clicked 同时把输入框标成可点击（Combobox 对其输入框的做法），点击
+	// 才会被报告；Changed 报告用户键入
+	clicked, focused, changed := in.Clicked(), in.Focused(), in.Changed()
+	switch {
+	case !focused:
+		a.closeHist()
+	case changed:
+		// 继续键入按输入内容查询，清掉键盘高亮
+		a.histOpen, a.histIdx = true, -1
+	case clicked && !a.histOpen:
+		a.histOpen, a.histIdx = true, -1
+	}
+	down, up := in.Shortcut(0, ui.KeyDown), in.Shortcut(0, ui.KeyUp)
+	if down || up {
+		if !a.histOpen {
+			a.histIdx = -1 // 从收起状态展开：高亮从端点重新开始
+		}
+		a.histOpen = true
+		a.moveHistHighlight(down)
+	}
+	if in.Submitted() { // 回车提交：高亮的历史项优先，否则按输入内容
+		a.submitTarget()
+	}
+	ui.PopoverBase(c, in, &a.histOpen, func(panel ui.Element) {
+		a.histDropdown(c, panel, in)
+	})
+}
+
+// histDropdown 查询历史面板：每行一条历史，底部是《清除所有查询记录》。
+// 面板点击不抢走输入框焦点（KeepFocus），键入与上下键持续可用。
+func (a *App) histDropdown(c *ui.Context, panel, in ui.Element) {
+	t := c.Theme()
+	// 主题弹层同款外观；宽度不小于输入框，限高防遮挡表格
+	panel.KeepFocus().MinWidth(in.Bounds().W).MaxHeight(t.Space(90)).
+		Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius+2).
+		Background(t.Background).Border(1, t.Border).
+		Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
+	if len(a.hist) == 0 {
+		ui.Text(c, "暂无查询记录").FontSize(12).TextColor(t.TextMuted).
+			Padding(t.Space(1.5), t.Space(2.5)).SingleLine()
+		return
+	}
+	for i, item := range a.hist {
+		row := ui.Row(c).FillWidth().AlignItems(ui.Center).
+			Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius)
+		// 鼠标悬停等同选中：高亮跟随指针，回车即按该项查询。高亮用主题
+		// 灰 SurfaceHover 而非 Accent：与底色过渡柔和，指针快速滑动时无
+		// 强跳变的迟滞观感（引擎同步本身即时，见探针验证）
+		if row.Hovered() && a.histIdx != i {
+			a.histIdx = i
+		}
+		if a.histIdx == i {
+			row = row.Background(t.SurfaceHover)
+		}
+		row = row.Children(func() {
+			ui.Text(c, item).FontSize(12.5).TextColor(t.Text).SingleLine()
+			ui.Spacer(c)
+			// 行尾删除按钮：MyGo toast 关闭按钮的同款原生写法
+			// （ButtonBase 无外观按钮 + 叉号文本），命中最内层，不触发整行。
+			// hover 配色对齐官方按钮 pressed 态：底色加深一级（SurfacePressed），
+			// 图标改用正文色 Text——亮色主题下深字配浅底、暗色主题下淡字配
+			// 深底，两个主题都有足够对比
+			del := ui.ButtonBase(c).Label("删除 " + item).Shrink(0).
+				Width(t.Space(5)).Height(t.Space(5)).Radius(t.Radius)
+			xc := t.TextMuted
+			if del.Hovered() {
+				del = del.Background(t.SurfacePressed)
+				xc = t.Text
+			}
+			del.Children(func() {
+				ui.Text(c, "×").FontSize(13).TextColor(xc).SingleLine()
+			})
+			if del.Clicked() {
+				a.removeHistory(i)
+			}
+		})
+		if row.Clicked() { // 点击记录：填入目标，不自动开始查询
+			a.selectHistory(i)
+		}
+	}
+	ui.Box(c).Height(1).FillWidth().Margin(2, 0).Background(t.Border).Shrink(0)
+	clearRow := ui.Row(c).FillWidth().AlignItems(ui.Center).
+		Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius)
+	if clearRow.Hovered() {
+		clearRow = clearRow.Background(t.SurfaceHover)
+	}
+	clearRow = clearRow.Children(func() {
+		ui.Text(c, "清除所有查询记录").FontSize(12).TextColor(t.TextMuted).SingleLine()
+	})
+	if clearRow.Clicked() {
+		a.closeHist()
+		a.ClearQueryHistory()
+		a.show("已清除全部查询记录")
+	}
 }
 
 // footer 页脚：探测间隔/Ping 大小/作者链接/版本与更新状态。

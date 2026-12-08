@@ -3,7 +3,7 @@
 
 用法：
     python build.py                # 版本号取自 internal/params/params.go 的 AppVersion
-    python build.py 0.2.5          # 指定版本号（写入 exe 与校验文件）
+    python build.py 0.2.7          # 指定版本号（写入 exe 与校验文件）
     python build.py --fix          # 先自动 gofmt/goimports 再构建
     python build.py --skip-tests   # 跳过单元测试，赶时间时用
     python build.py --check        # 只跑到检查与测试，不产出二进制
@@ -44,7 +44,7 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 APP_VERSION_RE = re.compile(r'var\s+AppVersion\s*=\s*"([^"]*)"')
 
 # 从 internal/params/params.go 读取默认版本，避免版本号散落在两个地方。
-DEFAULT_VERSION = "0.2.6"
+DEFAULT_VERSION = "0.2.7"
 
 STEP_TOTAL = 6
 

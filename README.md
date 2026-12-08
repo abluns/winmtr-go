@@ -7,6 +7,7 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 ## 功能
 
 - 30 跳并发探测，每 TTL 一个常驻 goroutine，逐跳实时统计：丢包率、发送/接收、最佳/平均/最差/最近延迟
+- 查询历史：输入过的目标自动记录（最多 10 条，最新在前，持久化到 `%AppData%\winmtr-go\querylist.txt`）；点击输入框、键入或按 ↑/↓ 展开下拉，悬停与方向键高亮，回车按高亮项或输入内容开始探测，点击记录仅填入目标；每条可单独删除，也可一键清除全部
 - 目标输入宽容：直接粘贴 `http://218.85.152.99:8080/`、`https://example.com/path`、`example.com:8005` 均可，自动提取主机名/IP，协议、端口、路径不影响解析
 - 高 DPI 适配：窗口尺寸与字号随系统 DPI 缩放
 - 运行参数可调（选项对话框，即时生效）：探测间隔 0.1~10 秒、Ping 大小 1~1024 字节、列表最大主机数（1~30）、是否反向解析主机名
@@ -28,6 +29,8 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 双击 `bin/winmtr-go.exe` 打开图形界面，输入目标主机（域名或 IPv4，也接受带协议/端口的 URL），点击「开始」。
 
+输入过的目标会自动记入查询历史（最多 10 条，重启保留）：点击输入框或按 ↑/↓ 从下拉中选取，也可单条删除或一键清空。
+
 探测进行中，标题栏右侧显示「运行中 · 目标 (IP) · 已发送 N 个探测包」；停止后不再常驻状态文字，结束提示由系统级 toast 统一弹出，与复制、导出等提示一致。
 
 首次使用归属地列：打开「选项」，填入 aimole 的 API Key（获取与文档见 https://www.aimole.cn/docs ）后保存即可；未配置时归属地列显示「未知」，局域网网关跳不受影响、照常标注。API Key 以明文保存在 `config.toml`，请勿在共享机器上使用长期有效的 Key。
@@ -40,10 +43,10 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 ```
 python build.py                # 版本号取自 internal/params/params.go
-python build.py 0.2.5          # 指定版本号
+python build.py 0.2.7          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/params.AppVersion=0.2.5" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/params.AppVersion=0.2.7" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -82,7 +85,7 @@ assets/icon.ico             exe 文件图标源文件（rsrc 生成资源对象�
 rsrc_windows_amd64.syso     编译时自动链接的资源对象（exe 文件图标）
 internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机名提取
 internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
-internal/config/            TOML 配置读写（%AppData%\winmtr-go\config.toml）
+internal/config/            TOML 配置与查询历史读写（%AppData%\winmtr-go\config.toml、querylist.txt）
 internal/ui/                MyGo 界面：主题、标题栏、控制条、结果表格、对话框、toast、更新入口
 internal/params/            集中存放可调参数：窗口与界面、引擎取值范围、更新与镜像、归属地、各处超时
 internal/update/            GitHub / GitCode 发行版检查、下载校验（SHA256）
