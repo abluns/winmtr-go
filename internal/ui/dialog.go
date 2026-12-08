@@ -5,9 +5,11 @@
 package ui
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/ui"
 
-	"github.com/abluns/winmtr-go/internal/engine"
+	"github.com/abluns/winmtr-go/internal/params"
 	"github.com/abluns/winmtr-go/internal/update"
 )
 
@@ -52,13 +54,16 @@ func (a *App) optionsBody(c *ui.Context) {
 	ui.Form(c, func() {
 		ui.Field(c, "间隔（秒）：", func() {
 			// 千分之一秒步长，覆盖引擎的毫秒精度；越界/非数字由原生输入标记
-			ui.DecimalInput(c, &a.optIV, "0.100", "10.000", "0.001")
+			ui.DecimalInput(c, &a.optIV,
+				fmt.Sprintf("%.3f", params.MinIntervalSec),
+				fmt.Sprintf("%.3f", params.MaxIntervalSec),
+				fmt.Sprintf("%.3f", params.IntervalStepSec))
 		})
 		ui.Field(c, "Ping大小(字节)：", func() {
-			ui.NumberInput(c, &a.optSize, engine.MinSize, engine.MaxSize, 1)
+			ui.NumberInput(c, &a.optSize, params.MinSize, params.MaxSize, 1)
 		})
 		ui.Field(c, "列表中的最大主机数：", func() {
-			ui.NumberInput(c, &a.optMaxRows, 1, engine.MaxHops, 1)
+			ui.NumberInput(c, &a.optMaxRows, 1, params.MaxHops, 1)
 		})
 		ui.Field(c, "解析名称：", func() {
 			ui.Checkbox(c, &a.optResolve, "")
@@ -71,6 +76,13 @@ func (a *App) optionsBody(c *ui.Context) {
 		ui.Field(c, "更新源：", func() {
 			ui.Segmented(c, &a.optUpdateSource, "GitHub", "GitCode").AlignSelf(ui.Start)
 		})
+		// CDN 加速镜像只服务 GitHub（选中 GitCode 时不显示）：直连 GitHub 超时后
+		// 按顺序改走这些地址；留空则只直连。
+		if updateSourceAt(a.optUpdateSource) == update.SourceGitHub {
+			ui.Field(c, "CDN加速镜像：", func() {
+				ui.TextInput(c, &a.optMirrors).Placeholder("逗号分隔的 HTTPS 地址，留空则只直连")
+			})
+		}
 	}).PaddingY(14)
 	ui.Divider(c)
 	ui.Row(c).FillWidth().PaddingTop(12).Justify(ui.End).AlignItems(ui.Center).Gap(9).Children(func() {

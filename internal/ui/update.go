@@ -19,12 +19,10 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/abluns/winmtr-go/internal/apply"
+	"github.com/abluns/winmtr-go/internal/params"
 	"github.com/abluns/winmtr-go/internal/update"
 )
-
-// updateCheckCooldown 两次手动检查更新的最小间隔，防止连点或脚本频繁请求
-// 触发接口限流（429）。
-const updateCheckCooldown = 30 * time.Second
 
 // updateCooldownTipID 冷却提示的 toast ID：固定不变，连续点击时原位刷新剩余
 // 秒数并重新计时，不叠出多条提示。
@@ -36,7 +34,7 @@ func (a *App) CheckUpdate() {
 	if a.updateChecking || a.win == nil {
 		return
 	}
-	if remain := updateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
+	if remain := params.UpdateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
 		secs := int((remain + time.Second - 1) / time.Second)
 		a.showToast(updateCooldownTipID, fmt.Sprintf("刚检查过，请稍后再试（剩余 %d 秒）", secs))
 		return
@@ -48,9 +46,9 @@ func (a *App) CheckUpdate() {
 	a.win.Invalidate()
 	win := a.win
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), params.UpdateCheckTimeout)
 		defer cancel()
-		rel, err := update.LatestFromSource(ctx, src)
+		rel, err := a.updates.LatestFromSource(ctx, src)
 		win.Update(func() {
 			a.updateChecking = false
 			// 检查期间用户在选项里切换了来源，旧来源的结果直接丢弃。
@@ -70,7 +68,7 @@ func (a *App) CheckUpdate() {
 			default:
 				a.latestRelease = rel
 				installedAt, _ := time.Parse(time.RFC3339, a.installedReleaseAt)
-				a.updateAvailable = update.IsNewer(rel, appVersion, a.installedRelease, installedAt)
+				a.updateAvailable = update.IsNewer(rel, params.AppVersion, a.installedRelease, installedAt)
 			}
 			a.win.Invalidate()
 		})
@@ -157,9 +155,9 @@ func (a *App) beginUpdateDownload() {
 	a.updateProg, a.updateTotal = 0, 0
 	win := a.win
 	go func() {
-		want, err := rel.Checksum(ctx, exeAsset)
+		want, err := a.updates.Checksum(ctx, rel, exeAsset)
 		if err == nil {
-			err = update.Download(ctx, exeAsset.URL, dest, func(done, total int64) {
+			err = a.updates.Download(ctx, exeAsset.URL, dest, func(done, total int64) {
 				win.Update(func() {
 					a.updateProg, a.updateTotal = done, total
 					a.win.Invalidate()
@@ -200,7 +198,7 @@ func (a *App) applyDownloadedUpdate(rel *update.Release, newExe string) {
 	if !rel.CreatedAt.IsZero() {
 		releasedAt = rel.CreatedAt.Format(time.RFC3339)
 	}
-	if err := update.LaunchApply(newExe, exe, rel.TagName, releasedAt); err != nil {
+	if err := apply.LaunchApply(newExe, exe, rel.TagName, releasedAt); err != nil {
 		a.resetUpdateState()
 		a.show("安装更新失败：" + err.Error() + "\n新版已下载到：" + newExe)
 		return

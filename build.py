@@ -2,28 +2,27 @@
 """WinMTR-Go 一键构建。
 
 用法：
-    python build.py                # 版本号取自 internal/ui/app.go 的 appVersion
+    python build.py                # 版本号取自 internal/params/params.go 的 AppVersion
     python build.py 0.2.5          # 指定版本号（写入 exe 与校验文件）
     python build.py --fix          # 先自动 gofmt/goimports 再构建
     python build.py --skip-tests   # 跳过单元测试，赶时间时用
     python build.py --check        # 只跑到检查与测试，不产出二进制
 
 流程：
-    1 环境检查         Go 工具链与目标文件占用
+    1 环境检查         Go 工具链；结束正在运行的旧程序并确认产物可写
     2 依赖完整性       go mod download 与 go mod verify
     3 代码格式         gofmt 检查（--fix 时改写），可选 goimports
     4 静态检查         go vet，装了 staticcheck 也一并跑
     5 单元测试         go test ./...
     6 构建与校验       版本注入编译 exe，生成 SHA256 校验文件
 
-产物被正在运行的旧程序占用时，构建器会先结束该进程再编译。
+只在 Windows 上构建：产物固定为 bin/winmtr-go.exe（GUI 子系统）。
 退出码：0 成功，1 失败。交互式终端才等待回车，CI 或脚本调用不会卡住。
 界面是 MyGo native UI（纯 Go 自绘），没有前端构建链，也不需要生成 bindings。
 """
 
 import hashlib
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -35,17 +34,17 @@ ROOT = Path(__file__).resolve().parent
 BIN_DIR = ROOT / "bin"
 
 APP_NAME = "winmtr-go"  # 产物全小写，输出到 bin/
-BINARY = APP_NAME + (".exe" if platform.system() == "Windows" else "")
+BINARY = APP_NAME + ".exe"
 GO_MODULE = "github.com/abluns/winmtr-go"
-# 版本号注入 internal/ui 的包级变量（页脚显示与校验共用这一处）
-VERSION_PKG = "github.com/abluns/winmtr-go/internal/ui"
+# 版本号注入 internal/params 的包级变量（页脚显示与校验共用这一处）
+VERSION_PKG = "github.com/abluns/winmtr-go/internal/params"
 
 # 版本号只接受 主.次.修订（可带 -后缀，如 0.2.0-rc1），与发行 tag v<版本> 对齐。
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
-APP_VERSION_RE = re.compile(r'var\s+appVersion\s*=\s*"([^"]*)"')
+APP_VERSION_RE = re.compile(r'var\s+AppVersion\s*=\s*"([^"]*)"')
 
-# 从 internal/ui/app.go 读取默认版本，避免版本号散落在两个地方。
-DEFAULT_VERSION = "0.2.5"
+# 从 internal/params/params.go 读取默认版本，避免版本号散落在两个地方。
+DEFAULT_VERSION = "0.2.6"
 
 STEP_TOTAL = 6
 
@@ -77,10 +76,9 @@ def pause_before_exit():
 def run(argv, cwd=ROOT, env=None, capture=False):
     """执行命令：默认实时打印输出；capture=True 时返回 CompletedProcess 供解析。"""
     resolved = [str(argv[0])]
-    if platform.system() == "Windows":
-        found = shutil.which(resolved[0])
-        if found:
-            resolved[0] = found
+    found = shutil.which(resolved[0])
+    if found:
+        resolved[0] = found
     resolved += [str(a) for a in argv[1:]]
     if capture:
         return subprocess.run(resolved, cwd=str(cwd), env=env, capture_output=True, text=True)
@@ -122,9 +120,9 @@ def parse_args(argv):
 
 
 def read_default_version():
-    """从 internal/ui/app.go 的 appVersion 取得默认版本，读不到时退回内置值。"""
+    """从 internal/params/params.go 的 AppVersion 取得默认版本，读不到时退回内置值。"""
     try:
-        text = (ROOT / "internal" / "ui" / "app.go").read_text(encoding="utf-8")
+        text = (ROOT / "internal" / "params" / "params.go").read_text(encoding="utf-8")
     except OSError:
         return DEFAULT_VERSION
     match = APP_VERSION_RE.search(text)
@@ -148,13 +146,15 @@ def detect_environment():
         fail("未检测到 go，请安装 Go 并加入 PATH")
 
     info(f"  Go      : {tool_version(go, ['version'], 'go version ')}")
-    info(f"  平台    : {platform.system()} {platform.machine()}")
+    info("  目标    : windows/amd64")
     info(f"  项目    : {ROOT}")
 
     sources = go_sources()
     if not sources:
         fail("未找到 Go 源文件，确认在项目根目录运行")
     info(f"  源文件  : {len(sources)} 个")
+
+    release_binary(BIN_DIR / BINARY)
     info()
     return go, sources
 
@@ -178,7 +178,7 @@ def check_format(sources, fix):
         info("  gofmt -w ...")
         if run(["gofmt", "-w", *sources]).returncode != 0:
             fail("gofmt 改写失败")
-        goimports = shutil.which("goimports") or shutil.which("goimports.exe")
+        goimports = shutil.which("goimports")
         if goimports:
             info("  goimports -w ...")
             if run([goimports, "-w", *sources]).returncode != 0:
@@ -203,7 +203,7 @@ def static_checks(go):
     info("  go vet ./...")
     if run([go, "vet", "./..."]).returncode != 0:
         fail("go vet 未通过")
-    staticcheck = shutil.which("staticcheck") or shutil.which("staticcheck.exe")
+    staticcheck = shutil.which("staticcheck")
     if staticcheck:
         info("  staticcheck ./...")
         if run([staticcheck, "./..."]).returncode != 0:
@@ -225,99 +225,67 @@ def run_tests(go, skip):
     info()
 
 
-def open_processes(name):
-    """返回当前占用同名可执行文件的进程号，用于给出可操作的报错信息。"""
+def running_pids(name):
+    """返回正在运行的同名进程号。"""
     try:
-        if platform.system() == "Windows":
-            result = subprocess.run(
-                ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
-                capture_output=True, text=True,
-            )
-            pids = []
-            for line in (result.stdout or "").splitlines():
-                cells = [c.strip('" ') for c in line.split('","')]
-                if len(cells) >= 2 and cells[0].lower() == name.lower() and cells[1].isdigit():
-                    pids.append(cells[1])
-            return pids
-        result = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True)
-        return [p for p in (result.stdout or "").split() if p.strip()]
+        result = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True,
+        )
     except OSError:
         return []
+    pids = []
+    for line in (result.stdout or "").splitlines():
+        cells = [c.strip('" ') for c in line.split('","')]
+        if len(cells) >= 2 and cells[0].lower() == name.lower() and cells[1].isdigit():
+            pids.append(cells[1])
+    return pids
 
 
-def kill_processes(pids, name):
-    """结束占用产物的进程。只针对本程序自身的同名进程，动不到其他软件。"""
+def close_running_app(name):
+    """强制结束正在运行的旧程序：进程不退，编译出的 exe 写不进 bin/。"""
+    pids = running_pids(name)
     if not pids:
         return
-    info(f"  检测到 {name} 正在运行（进程 {', '.join(pids)}），先结束它再编译")
+    info(f"  检测到 {name} 正在运行（进程 {', '.join(pids)}），先结束它")
     for pid in pids:
         try:
-            if platform.system() == "Windows":
-                subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, text=True)
-            else:
-                subprocess.run(["kill", "-TERM", pid], capture_output=True, text=True)
+            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, text=True)
         except OSError as exc:
             info(f"    结束进程 {pid} 失败：{exc}")
+    for _ in range(50):  # 等进程真正退出，最多 5 秒
+        if not running_pids(name):
+            return
+        time.sleep(0.1)
+    fail(f"无法结束 {name}（进程 {', '.join(pids)}），请手动关闭后重试")
 
 
-def wait_released(path, tries=20):
-    """结束进程后文件句柄可能稍晚释放，短暂重试探测可写状态。"""
-    for _ in range(tries):
-        try:
-            with open(path, "r+b"):
-                return True
-        except PermissionError:
-            time.sleep(0.2)
-        except OSError:
-            return False
-    return False
-
-
-def ensure_writable(path):
-    """编译前主动结束运行中的本程序进程，保证不被占用；结束失败仍无法
-    写入才报错，避免 go build 抛出难懂的提示。"""
-    pids = open_processes(path.name)
-    if pids:
-        kill_processes(pids, path.name)
-        # 等进程真正退出，避免紧接着的编译仍撞上句柄。
-        for _ in range(20):
-            if not open_processes(path.name):
-                break
-            time.sleep(0.1)
-
+def release_binary(path):
+    """构建开始前就把占用问题解决掉：结束旧程序，并确认产物可写。"""
+    close_running_app(path.name)
     if not path.exists():
         return
     try:
         with open(path, "r+b"):
             return
     except PermissionError:
-        pass
-
-    pids = open_processes(path.name)
-    if not pids:
-        fail(f"{path.name} 被占用但找不到对应进程，请手动关闭后重试")
-
-    kill_processes(pids, path.name)
-    if not wait_released(path):
-        fail(f"已结束 {path.name} 但仍无法写入，请检查是否有其他程序占用")
-    info("  进程已结束，继续构建")
+        fail(f"{path.name} 仍被占用或不可写，请关闭占用它的程序后重试")
+    except OSError as exc:
+        fail(f"无法访问 {path.name}：{exc}")
 
 
 def build(go, version):
     step(6, "构建与校验")
     BIN_DIR.mkdir(parents=True, exist_ok=True)
     target = BIN_DIR / BINARY
-    ensure_writable(target)
 
     env = os.environ.copy()
     # 清掉外部 GOOS/GOARCH/CGO_ENABLED，保证产出本机可直接运行的程序。
     for key in ("GOOS", "GOARCH", "CGO_ENABLED"):
         env.pop(key, None)
 
-    ldflags = f"-s -w -X {VERSION_PKG}.appVersion={version}"
-    if platform.system() == "Windows":
-        # -H=windowsgui：GUI 子系统，否则 exe 会弹出黑色控制台窗口。
-        ldflags = "-H windowsgui " + ldflags
+    # -H=windowsgui：GUI 子系统，否则 exe 会弹出黑色控制台窗口。
+    ldflags = f"-H windowsgui -s -w -X {VERSION_PKG}.AppVersion={version}"
     info(f"  go build -trimpath -ldflags=\"{ldflags}\"")
     if run([go, "build", "-trimpath", f"-ldflags={ldflags}", "-o", target, "."], env=env).returncode != 0:
         fail("编译失败")
@@ -339,7 +307,7 @@ def build(go, version):
     info("  构建成功")
     info(f"    程序    : {target}")
     info(f"    校验    : {checksum}")
-    info(f"    版本    : {version}（internal/ui.appVersion）")
+    info(f"    版本    : {version}（internal/params.AppVersion）")
     info(f"    体积    : {size_mb:.2f} MB")
     info(f"    SHA256  : {digest}")
     info()

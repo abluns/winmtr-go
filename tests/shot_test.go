@@ -17,6 +17,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
 )
 
@@ -58,7 +59,7 @@ func TestShot(t *testing.T) {
 // renderShot 离屏渲染一帧并写出 PNG
 func renderShot(t *testing.T, a *winui.App, path string) {
 	t.Helper()
-	img := mygoui.Render(a.View, winui.WinWidth, winui.WinHeight, 1)
+	img := mygoui.Render(a.View, params.WinWidth, params.WinHeight, 1)
 	if img == nil {
 		t.Fatal("离屏渲染失败")
 	}

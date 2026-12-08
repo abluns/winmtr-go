@@ -14,46 +14,38 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/abluns/winmtr-go/internal/params"
 )
 
 const (
-	// MaxHops 单次探测的最大跳数，同 WinMTR；也是「列表中的最大主机数」的上限。
-	MaxHops = 30
-
-	probeTimeout = time.Second // 单个探测包超时
-	ipflagDF     = 0x02        // IPFLAG_DONT_FRAGMENT，同 WinMTR
-)
-
-// 选项取值范围：选项对话框校验、配置文件回填、Config.sanitize 三处共用同一组
-// 边界，避免调上限时漏改一处导致「能存不能读」。
-const (
-	minIntervalMS  = 100   // 探测间隔下限（毫秒）
-	maxIntervalMS  = 10000 // 探测间隔上限（毫秒）
-	MinIntervalSec = minIntervalMS / 1000.0
-	MaxIntervalSec = maxIntervalMS / 1000.0
-	MinSize        = 1
-	MaxSize        = 1024
+	ipflagDF = 0x02 // IPFLAG_DONT_FRAGMENT，同 WinMTR
 )
 
 // Config 运行参数，对应 WinMTR「选项」对话框；运行中可改，即时生效
 type Config struct {
-	IntervalMS int  // 相邻探测包间隔（毫秒），默认 1000
-	Size       int  // Ping大小（字节），默认 64
-	MaxRows    int  // 列表中的最大主机数，默认 30（上限即 MaxHops）
+	IntervalMS int  // 相邻探测包间隔（毫秒），默认 params.DefaultIntervalMS
+	Size       int  // Ping大小（字节），默认 params.DefaultSize
+	MaxRows    int  // 列表中的最大主机数，默认 params.MaxHops（上限即 MaxHops）
 	Resolve    bool // 解析名称
 }
 
 // DefaultConfig 返回与 WinMTR 默认值一致的运行参数。
 func DefaultConfig() Config {
-	return Config{IntervalMS: 1000, Size: 64, MaxRows: MaxHops, Resolve: true}
+	return Config{
+		IntervalMS: params.DefaultIntervalMS,
+		Size:       params.DefaultSize,
+		MaxRows:    params.MaxHops,
+		Resolve:    params.DefaultResolve,
+	}
 }
 
 // sanitize 约束到合法范围，避免异常值打爆探测。最大主机数不可能超过探测跳数，
 // 上限取 MaxHops，免得选项里填 128 却只生效 30 行。
 func (c Config) sanitize() Config {
-	c.IntervalMS = min(max(c.IntervalMS, minIntervalMS), maxIntervalMS)
-	c.Size = min(max(c.Size, MinSize), MaxSize)
-	c.MaxRows = min(max(c.MaxRows, 1), MaxHops)
+	c.IntervalMS = min(max(c.IntervalMS, params.MinIntervalMS), params.MaxIntervalMS)
+	c.Size = min(max(c.Size, params.MinSize), params.MaxSize)
+	c.MaxRows = min(max(c.MaxRows, 1), params.MaxHops)
 	return c
 }
 
@@ -225,7 +217,7 @@ var errRunning = errors.New("跟踪已在进行中")
 // Engine 探测引擎：每 TTL 一个常驻 goroutine 并发探测，聚合各跳统计与运行状态。
 type Engine struct {
 	mu      sync.Mutex
-	hops    [MaxHops]*hopStats
+	hops    [params.MaxHops]*hopStats
 	maxHop  int // 当前已知路径长度，同 WinMTR 的 GetMax()
 	target  string
 	destIP  net.IP
@@ -242,7 +234,7 @@ type Engine struct {
 
 // NewEngine 创建空闲状态的探测引擎，使用 DefaultConfig 作为初始参数。
 func NewEngine() *Engine {
-	return &Engine{maxHop: MaxHops, done: make(chan struct{}), cfg: DefaultConfig()}
+	return &Engine{maxHop: params.MaxHops, done: make(chan struct{}), cfg: DefaultConfig()}
 }
 
 // GetConfig 返回当前运行参数的副本。
@@ -310,14 +302,14 @@ func (e *Engine) Start(host string) error {
 	e.running = true
 	e.cancel = cancel
 	e.done = done
-	e.maxHop = MaxHops
-	e.hops = [MaxHops]*hopStats{}
+	e.maxHop = params.MaxHops
+	e.hops = [params.MaxHops]*hopStats{}
 	e.probes = 0
 	e.mu.Unlock()
 
 	// 同 WinMTR：每个 TTL 一个常驻 goroutine，并发探测
 	var wg sync.WaitGroup
-	for ttl := 1; ttl <= MaxHops; ttl++ {
+	for ttl := 1; ttl <= params.MaxHops; ttl++ {
 		wg.Add(1)
 		go func(t int) {
 			defer wg.Done()
@@ -363,7 +355,7 @@ func (e *Engine) Stop() {
 func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.hops = [MaxHops]*hopStats{}
+	e.hops = [params.MaxHops]*hopStats{}
 	e.probes = 0
 }
 
@@ -439,7 +431,7 @@ func (e *Engine) worker(ctx context.Context, id uint64, dest net.IP, ttl int) {
 		if !current { // 上一轮已被放弃（Stop 超时）或被新一轮接管
 			return
 		}
-		reply := pr.probe(ttl, dest, payload, probeTimeout)
+		reply := pr.probe(ttl, dest, payload, params.ProbeTimeout)
 		switch {
 		case reply.echo || reply.status == ipTTLExpiredTransit:
 			// 同 WinMTR：仅 IP_SUCCESS 与 IP_TTL_EXPIRED_TRANSIT 计为有效回应
@@ -530,7 +522,9 @@ func (e *Engine) resolveHost(id uint64, slot int, ip net.IP) {
 	if !e.GetConfig().Resolve {
 		return // 未勾选「解析名称」：不做反向 DNS
 	}
-	names, err := net.LookupAddr(ip.String())
+	ctx, cancel := context.WithTimeout(context.Background(), params.DNSLookupTimeout)
+	defer cancel()
+	names, err := net.DefaultResolver.LookupAddr(ctx, ip.String())
 	name := ""
 	if err == nil && len(names) > 0 {
 		name = strings.TrimSuffix(names[0], ".")
@@ -569,7 +563,9 @@ func resolveIPv4(host string) (net.IP, error) {
 		}
 		return nil, errors.New("仅支持 IPv4 目标")
 	}
-	addrs, err := net.LookupHost(host)
+	ctx, cancel := context.WithTimeout(context.Background(), params.DNSLookupTimeout)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("域名解析失败: %w", err)
 	}
@@ -602,7 +598,7 @@ type Row struct {
 func (e *Engine) Snapshot() []Row {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rows := make([]Row, 0, MaxHops)
+	rows := make([]Row, 0, params.MaxHops)
 	maxRows := e.cfg.MaxRows
 	for i, h := range e.hops {
 		// 只显示到当前已知路径长度，且不超过「列表中的最大主机数」（同 WinMTR）

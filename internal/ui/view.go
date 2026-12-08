@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 
+	"github.com/abluns/winmtr-go/internal/params"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,7 +38,7 @@ func (a *App) View(c *ui.Context) {
 // c.TitleBar() 让出（最小化/最大化/关闭走 MyGo 原生，支持贴边分屏）。
 func (a *App) titleBar(c *ui.Context) {
 	bar := c.TitleBar()
-	ui.Row(c).Height(max(bar.Height, TitleBarHeight)).Shrink(0).AlignItems(ui.Center).
+	ui.Row(c).Height(max(bar.Height, params.TitleBarHeight)).Shrink(0).AlignItems(ui.Center).
 		PaddingLeft(14).PaddingRight(bar.Right + 10).DragWindow().Children(func() {
 		a.logoView(c)
 		ui.Box(c).Width(10).Shrink(0)
@@ -112,13 +113,13 @@ func (a *App) footer(c *ui.Context) {
 			FontSize(11).TextColor(muted).SingleLine()
 		footerSep(c)
 		ui.Text(c, "作者：").FontSize(11).TextColor(muted).SingleLine()
-		ui.Link(c, "abluns", authorURL).FontSize(11)
+		ui.Link(c, "abluns", params.AuthorURL).FontSize(11)
 		footerSep(c)
-		ui.Text(c, "v"+appVersion).FontSize(11).TextColor(muted).SingleLine()
+		ui.Text(c, "v"+params.AppVersion).FontSize(11).TextColor(muted).SingleLine()
 		footerSep(c)
 		a.updateStatusView(c)
 		ui.Spacer(c)
-		ui.Text(c, techStack).FontSize(11).TextColor(muted).SingleLine()
+		ui.Text(c, params.TechStack).FontSize(11).TextColor(muted).SingleLine()
 	})
 }
 

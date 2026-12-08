@@ -114,14 +114,15 @@ func TestVerifySHA256(t *testing.T) {
 	}
 }
 
-func TestLatestFromLocalServer(t *testing.T) {
+func TestLatestFromSourceBaseLocalServer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"tag_name":"v0.2.0","name":"release","created_at":"2026-01-02T00:00:00Z","assets":[{"name":"winmtr-go.exe","browser_download_url":"http://example/winmtr-go.exe","type":"","digest":"sha256:","size":1}]}`)
 	}))
 	defer srv.Close()
 
-	rel, err := update.LatestFrom(context.Background(), srv.URL, "abluns", "winmtr-go")
+	client := update.NewClient(nil)
+	rel, err := client.LatestFromSourceBase(context.Background(), update.SourceGitCode, srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +139,7 @@ func TestLatestFromLocalServer(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv2.Close()
-	if _, err := update.LatestFrom(context.Background(), srv2.URL, "abluns", "none"); !errors.Is(err, update.ErrNoRelease) {
+	if _, err := client.LatestFromSourceBase(context.Background(), update.SourceGitCode, srv2.URL); !errors.Is(err, update.ErrNoRelease) {
 		t.Fatalf("无发行版应返回 ErrNoRelease，实际 %v", err)
 	}
 }
@@ -162,7 +163,8 @@ func TestDownloadAndChecksum(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "winmtr-go.exe")
 	var lastDone, lastTotal int64
-	err := update.Download(context.Background(), srv.URL+"/winmtr-go.exe", dest, func(done, total int64) {
+	client := update.NewClient(nil)
+	err := client.Download(context.Background(), srv.URL+"/winmtr-go.exe", dest, func(done, total int64) {
 		lastDone, lastTotal = done, total
 	})
 	if err != nil {
@@ -175,12 +177,42 @@ func TestDownloadAndChecksum(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	text, err := update.FetchText(context.Background(), srv.URL+"/winmtr-go.exe.sha256", 1<<10)
+	text, err := client.FetchText(context.Background(), srv.URL+"/winmtr-go.exe.sha256", 1<<10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := update.ParseChecksum(text, "winmtr-go.exe")
 	if err != nil || got != sum {
 		t.Fatalf("ParseChecksum = %q, %v", got, err)
+	}
+}
+
+func TestParseMirrors(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    []string
+		dropped int
+	}{
+		{"", nil, 0},
+		{"https://ghfast.top/", []string{"https://ghfast.top/"}, 0},
+		{"https://ghfast.top", []string{"https://ghfast.top/"}, 0},
+		{"https://a.example/ , https://b.example/gh-proxy", []string{"https://a.example/", "https://b.example/gh-proxy/"}, 0},
+		{"http://a.example/, https://b.example/", []string{"https://b.example/"}, 1},
+		{"not a url", nil, 3},
+	}
+	for _, c := range cases {
+		got, dropped := update.ParseMirrors(c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("ParseMirrors(%q) = %v，期望 %v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("ParseMirrors(%q)[%d] = %q，期望 %q", c.in, i, got[i], c.want[i])
+			}
+		}
+		if dropped != c.dropped {
+			t.Errorf("ParseMirrors(%q) 忽略 %d 项，期望 %d", c.in, dropped, c.dropped)
+		}
 	}
 }

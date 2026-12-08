@@ -13,30 +13,31 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/abluns/winmtr-go/internal/apply"
+	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
-	"github.com/abluns/winmtr-go/internal/update"
 )
 
 func main() {
 	// 更新辅助进程：等待主程序退出后覆盖 exe 并重启。必须在界面初始化前处理。
-	if len(os.Args) > 1 && os.Args[1] == update.ApplyFlag {
-		os.Exit(update.RunApplyHelper(os.Args[1:]))
+	if len(os.Args) > 1 && os.Args[1] == apply.ApplyFlag {
+		os.Exit(apply.RunApplyHelper(os.Args[1:]))
 	}
 
 	a := winui.NewApp()
 	a.Logo = appLogo // 标题栏 LOGO（icon.png 解码失败时为 nil，界面自动退化）
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     winui.AppTitle,
-			Width:     winui.WinWidth,
-			Height:    winui.WinHeight,
-			MinWidth:  winui.WinWidth,
-			MinHeight: winui.WinHeight,
+			Title:     params.AppTitle,
+			Width:     params.WinWidth,
+			Height:    params.WinHeight,
+			MinWidth:  params.WinWidth,
+			MinHeight: params.WinHeight,
 			// 隐藏原生标题栏文字、保留系统窗口按钮：自绘标题栏画到按钮左侧，
 			// 由 c.TitleBar() 让出按钮区。不用 Frameless——它会在 Windows 11
 			// 最外圈留一道系统边框色。
 			TitleBarStyle:  mygo.TitleBarHidden,
-			TitleBarHeight: winui.TitleBarHeight,
+			TitleBarHeight: params.TitleBarHeight,
 			// 窗口尺寸固定（min 与默认相等），DisableResize 去掉可缩放边框：
 			// 该边框是非客户区、系统画成灰色，客户区背景盖不到，会像透明线
 			// 透出后面的颜色。去掉后客户区铺满整个窗口，边缘与内容同色。

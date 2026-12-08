@@ -11,21 +11,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-)
 
-// 发行版仓库。变量形式便于测试时替换。
-var (
-	repoOwner = "abluns"
-	repoName  = "winmtr-go"
+	"github.com/abluns/winmtr-go/internal/params"
+	"github.com/abluns/winmtr-go/internal/updatemirror"
 )
-
-const userAgent = "winmtr-go-updater/1.0"
 
 var (
 	// ErrNoRelease 表示仓库还没有创建发行版。
@@ -64,12 +60,12 @@ var sourceSpecs = []struct {
 	spec sourceSpec
 }{
 	{SourceGitHub, sourceSpec{
-		name: "GitHub", base: "https://api.github.com",
-		latest: "/repos/%s/%s/releases/latest", accept: "application/json", token: "GITHUB_TOKEN",
+		name: "GitHub", base: params.GitHubAPI,
+		latest: "/repos/%s/releases/latest", accept: "application/json", token: params.GitHubTokenEnv,
 	}},
 	{SourceGitCode, sourceSpec{
-		name: "GitCode", base: "https://api.gitcode.com/api/v5",
-		latest: "/repos/%s/%s/releases/latest", query: "type=latest", accept: "application/json",
+		name: "GitCode", base: params.GitCodeAPI,
+		latest: "/repos/%s/releases/latest", query: "type=latest", accept: "application/json",
 	}},
 }
 
@@ -108,10 +104,40 @@ func lookupSource(s Source) (sourceSpec, bool) {
 	return sourceSpec{}, false
 }
 
-var (
-	apiClient      = &http.Client{Timeout: 20 * time.Second}
-	downloadClient = &http.Client{Timeout: 30 * time.Minute}
-)
+// Client 查询发行版、下载并校验更新文件。查询与下载都走同一个传输层：直连
+// GitHub 无响应时依次改走镜像。
+type Client struct {
+	api      *http.Client
+	download *http.Client
+}
+
+// NewClient 返回更新客户端；mirrors 为空则只直连。
+func NewClient(mirrors []string) *Client {
+	transport := updatemirror.New(mirrors)
+	return &Client{
+		api:      &http.Client{Timeout: params.UpdateAPITimeout, Transport: transport},
+		download: &http.Client{Timeout: params.UpdateDownloadTimeout, Transport: transport},
+	}
+}
+
+// ParseMirrors 解析配置里的镜像列表：逗号、换行或空白分隔，每项必须是 HTTPS
+// 地址，末尾补上 "/"。返回有效列表与被忽略的项数；全部无效时列表为空（只直连）。
+func ParseMirrors(s string) (mirrors []string, dropped int) {
+	for _, field := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+	}) {
+		u, err := url.Parse(field)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			dropped++
+			continue
+		}
+		if !strings.HasSuffix(field, "/") {
+			field += "/"
+		}
+		mirrors = append(mirrors, field)
+	}
+	return mirrors, dropped
+}
 
 // Asset 是发行版里的一个附件。
 // GitCode 与 GitHub 会给上传的附件带上 size 与 digest（如 sha256:...），可直接用于完整性校验。
@@ -148,34 +174,35 @@ type Release struct {
 	Assets     []Asset   `json:"assets"`
 }
 
-// Latest 获取默认来源（GitHub）本仓库的最新正式发行版。
-func Latest(ctx context.Context) (*Release, error) {
-	return LatestFromSource(ctx, SourceGitHub)
-}
-
 // LatestFromSource 从指定来源查询本仓库的最新正式发行版。仓库没有发行版时返回 ErrNoRelease。
-func LatestFromSource(ctx context.Context, s Source) (*Release, error) {
+func (c *Client) LatestFromSource(ctx context.Context, s Source) (*Release, error) {
 	spec, ok := lookupSource(s)
 	if !ok {
 		return nil, fmt.Errorf("未知的更新源 %q", s)
 	}
-	u := strings.TrimRight(spec.base, "/") + fmt.Sprintf(spec.latest, repoOwner, repoName)
+	return c.latestFrom(ctx, spec, spec.base)
+}
+
+// LatestFromSourceBase 与 LatestFromSource 相同，但把来源的接口地址换成 base：
+// 测试用它指向本地服务器，生产代码不需要。
+func (c *Client) LatestFromSourceBase(ctx context.Context, s Source, base string) (*Release, error) {
+	spec, ok := lookupSource(s)
+	if !ok {
+		return nil, fmt.Errorf("未知的更新源 %q", s)
+	}
+	return c.latestFrom(ctx, spec, base)
+}
+
+func (c *Client) latestFrom(ctx context.Context, spec sourceSpec, base string) (*Release, error) {
+	u := strings.TrimRight(base, "/") + fmt.Sprintf(spec.latest, params.Repo)
 	if spec.query != "" {
 		u += "?" + spec.query
 	}
-	return fetchLatest(ctx, u, spec)
-}
-
-// LatestFrom 从给定 API 基础地址查询 owner/repo 的最新正式发行版（GitCode 协议）。
-// 供测试指向本地服务器，避免依赖真实网络。
-func LatestFrom(ctx context.Context, baseURL, owner, repo string) (*Release, error) {
-	u := fmt.Sprintf("%s/repos/%s/%s/releases/latest?type=latest",
-		strings.TrimRight(baseURL, "/"), owner, repo)
-	return fetchLatest(ctx, u, sourceSpec{accept: "application/json"})
+	return c.fetchLatest(ctx, u, spec)
 }
 
 // fetchLatest 请求发行版接口并解析结果。
-func fetchLatest(ctx context.Context, u string, spec sourceSpec) (*Release, error) {
+func (c *Client) fetchLatest(ctx context.Context, u string, spec sourceSpec) (*Release, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -185,14 +212,14 @@ func fetchLatest(ctx context.Context, u string, spec sourceSpec) (*Release, erro
 		accept = "application/json"
 	}
 	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", params.UserAgent)
 	if spec.token != "" {
 		if token := strings.TrimSpace(os.Getenv(spec.token)); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 	}
 
-	resp, err := apiClient.Do(req)
+	resp, err := c.api.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求发行版信息失败：%w", err)
 	}
@@ -279,7 +306,7 @@ func (r *Release) ChecksumAsset(exeName string) (Asset, error) {
 
 // Checksum 返回用于校验 asset 的 SHA256。优先使用附件自带的 digest，
 // 没有 digest 时再下载发行版里的校验文件。
-func (r *Release) Checksum(ctx context.Context, asset Asset) (string, error) {
+func (c *Client) Checksum(ctx context.Context, r *Release, asset Asset) (string, error) {
 	if h, ok := asset.SHA256(); ok {
 		return h, nil
 	}
@@ -287,7 +314,7 @@ func (r *Release) Checksum(ctx context.Context, asset Asset) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text, err := FetchText(ctx, sumAsset.URL, 1<<20)
+	text, err := c.FetchText(ctx, sumAsset.URL, 1<<20)
 	if err != nil {
 		return "", err
 	}
@@ -387,14 +414,14 @@ func IsNewer(rel *Release, currentVersion, installedTag string, installedAt time
 type Progress func(received, total int64)
 
 // Download 把 url 下载到 dest。dest 所在目录会自动创建。
-func Download(ctx context.Context, url, dest string, progress Progress) error {
+func (c *Client) Download(ctx context.Context, url, dest string, progress Progress) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", params.UserAgent)
 
-	resp, err := downloadClient.Do(req)
+	resp, err := c.download.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载更新失败：%w", err)
 	}
@@ -448,14 +475,14 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 }
 
 // FetchText 读取一个较小的文本文件，limit 为最大字节数。
-func FetchText(ctx context.Context, url string, limit int64) (string, error) {
+func (c *Client) FetchText(ctx context.Context, url string, limit int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", params.UserAgent)
 
-	resp, err := downloadClient.Do(req)
+	resp, err := c.download.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("下载校验文件失败：%w", err)
 	}

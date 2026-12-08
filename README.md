@@ -36,14 +36,14 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 ## 构建
 
-需要 Go 1.27+ 与 Python 3.8+。推荐直接运行仓库根目录的 `build.py`（环境检查、依赖校验、格式/静态检查、单元测试、编译与 SHA256 一条龙），或手工：
+需要 Go 1.27+ 与 Python 3.8+，仅支持在 Windows 上构建。推荐直接运行仓库根目录的 `build.py`（环境检查、依赖校验、格式/静态检查、单元测试、编译与 SHA256 一条龙；旧程序还在运行会在第一步就结束它），或手工：
 
 ```
-python build.py                # 版本号取自 internal/ui/app.go
+python build.py                # 版本号取自 internal/params/params.go
 python build.py 0.2.5          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.5" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/params.AppVersion=0.2.5" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -84,8 +84,11 @@ internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机
 internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
 internal/config/            TOML 配置读写（%AppData%\winmtr-go\config.toml）
 internal/ui/                MyGo 界面：主题、标题栏、控制条、结果表格、对话框、toast、更新入口
-internal/update/            GitHub / GitCode 发行版检查、下载校验（SHA256）与覆盖重启
-tests/                      全部单元测试（引擎、归属地、界面、配置、更新模块）
+internal/params/            集中存放可调参数：窗口与界面、引擎取值范围、更新与镜像、归属地、各处超时
+internal/update/            GitHub / GitCode 发行版检查、下载校验（SHA256）
+internal/apply/             覆盖安装：更新辅助进程替换 exe 并重启
+internal/updatemirror/      更新请求的镜像回退：直连 GitHub 无响应时依次改走镜像
+tests/                      全部单元测试（引擎、归属地、界面、配置、更新与镜像回退）
 tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR 后运行）
 ```
 
@@ -103,3 +106,6 @@ tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR �
 - 下载到系统临时目录，优先用发行版附件的 `sha256` digest（GitHub 与 GitCode 都带），没有时回退 `.sha256` 文件；两者都没有则拒绝更新
 - 校验通过后启动辅助进程，等主程序退出再原子覆盖 exe 并重启；安装记录写入 `config.toml` 的 `installed_release` / `installed_release_at`，同版本重发（时间更晚）才提示，避免同一版本反复打扰
 - 发行版约定：tag 为 `v<版本号>`，附带 `winmtr-go.exe` 与 `winmtr-go.exe.sha256`（`build.py` 构建时自动生成后者）
+- 请求先直连 GitHub，5 秒内没有响应（含连接与 TLS 握手）就按顺序改走镜像；直连失败过一次后，本次运行的后续请求先走镜像，镜像都不行再回退直连。直连只要有应答（哪怕 404）就以直连为准，镜像答 4xx 视为它代理不了这个地址、接着试下一个。镜像只换地址，下载内容仍按 SHA256 校验
+- 镜像列表在选项对话框的「CDN加速镜像」里（仅更新源为 GitHub 时显示）（落盘为 `config.toml` 的 `update_mirrors`），逗号分隔、按顺序尝试，默认 `https://ghfast.top/,https://gh-proxy.com/`（前者下载快但不代理 `api.github.com`，查发行版靠后者）；留空则只直连，非 HTTPS 的项会被忽略并提示。GitCode 来源不走镜像
+- 镜像只换地址：请求里不会带 `Authorization` / `Cookie`，令牌只发给原地址；直连证书校验失败时不会改走镜像

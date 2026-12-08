@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/abluns/winmtr-go/internal/engine"
+	"github.com/abluns/winmtr-go/internal/params"
 )
 
 // noResolve 关掉反向 DNS：测试注入的是文档保留地址，不该发起真实解析
@@ -95,8 +96,8 @@ func TestUnresponsiveHopKept(t *testing.T) {
 func TestMaxRowsCappedToHops(t *testing.T) {
 	e := engine.NewEngine()
 	e.SetConfig(engine.Config{IntervalMS: 1000, Size: 64, MaxRows: 128, Resolve: true})
-	if got := e.GetConfig().MaxRows; got != engine.MaxHops {
-		t.Fatalf("MaxRows = %d，期望收敛到 %d", got, engine.MaxHops)
+	if got := e.GetConfig().MaxRows; got != params.MaxHops {
+		t.Fatalf("MaxRows = %d，期望收敛到 %d", got, params.MaxHops)
 	}
 	e.SetConfig(engine.Config{IntervalMS: 1000, Size: 64, MaxRows: 0, Resolve: true})
 	if got := e.GetConfig().MaxRows; got != 1 {

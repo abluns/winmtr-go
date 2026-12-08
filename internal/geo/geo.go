@@ -10,17 +10,13 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"time"
-)
 
-// apiURL 归属地查询接口（AI摩尔，https://www.aimole.cn/docs）：
-// GET /api/v1/ip?q=<IPv4>，鉴权走请求头 Authorization: Bearer <KEY>（文档明确
-// 仅支持请求头，不支持 URL 参数），响应为统一信封 {"code":200,"message":…,"data":…}。
-const apiURL = "https://www.aimole.cn/api/v1/ip"
+	"github.com/abluns/winmtr-go/internal/params"
+)
 
 // Client 查询客户端。查询在独立 goroutine 里进行，挂起不阻塞界面渲染，
 // 结果回来后由 notify 回调请求重绘；超时给足余量即可。导出为可替换的测试接缝。
-var Client = &http.Client{Timeout: 10 * time.Second}
+var Client = &http.Client{Timeout: params.GeoTimeout}
 
 // Cache IP → 归属地文本缓存。值非空即查询成功；空串表示「已查过但无结果」
 // （查询失败 / 未收录 / 私有地址），渲染为「未知」且不再重查 —— 保证每个 IP
@@ -122,7 +118,7 @@ func (g *Cache) Ensure(ip, key string) {
 // Query 调用归属地接口，成功返回「国家 省 市 区县 运营商」（非空段空格拼接），
 // 任何失败返回空串。
 func Query(key, ip string) string {
-	req, err := http.NewRequest(http.MethodGet, apiURL+"?q="+url.QueryEscape(ip), nil)
+	req, err := http.NewRequest(http.MethodGet, params.GeoAPIURL+"?q="+url.QueryEscape(ip), nil)
 	if err != nil {
 		return ""
 	}

@@ -21,28 +21,9 @@ import (
 	"github.com/abluns/winmtr-go/internal/config"
 	"github.com/abluns/winmtr-go/internal/engine"
 	"github.com/abluns/winmtr-go/internal/geo"
+	"github.com/abluns/winmtr-go/internal/params"
 	"github.com/abluns/winmtr-go/internal/update"
 )
-
-const (
-	// AppTitle 窗口标题
-	AppTitle = "WinMTR-Go"
-	// authorURL 页脚作者外链，Link 点击后交给系统默认浏览器打开
-	authorURL = "https://www.aimole.cn"
-	// techStack 页脚右侧的开发技术栈标注
-	techStack = "采用 Go + MyGo 开发"
-	// WinWidth / WinHeight 窗口默认尺寸（dp）。宽度需容下表格最小列宽
-	// （632 固定列 + 主机名 120）加卡片左右外边距与 1px 描边，否则一打开
-	// 结果区就出现横向滚动条；最小尺寸锁在默认窗口大小。
-	WinWidth  = 800
-	WinHeight = 560
-	// TitleBarHeight 标题栏高度（dp）；原生隐藏标题栏下由系统窗口按钮填充，
-	// 自绘区据此对齐，与系统按钮同一条基线。
-	TitleBarHeight = 48
-)
-
-// appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
-var appVersion = "0.2.5"
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {
@@ -73,6 +54,11 @@ type App struct {
 
 	// updateSource 是检查更新使用的来源（选项对话框配置，随选项落盘 config.toml）。
 	updateSource update.Source
+	// updateMirrors 是更新镜像前缀，按顺序尝试（config.toml 的 update_mirrors）；
+	// 没有这一项时用 params.DefaultMirrors()。
+	updateMirrors []string
+	// updates 查询发行版与下载更新文件的客户端，按 updateMirrors 走镜像回退。
+	updates *update.Client
 
 	Logo *mygoui.Bitmap // 标题栏 LOGO 位图，由 main 注入；nil 时界面退化为纯文字
 
@@ -109,6 +95,8 @@ type App struct {
 	optResolve bool    // 解析名称
 	// optUpdateSource 是更新源分段控件的选中索引，保存时换算成 update.Source。
 	optUpdateSource int
+	// optMirrors 是更新镜像输入框（逗号分隔的 HTTPS 地址），保存时解析。
+	optMirrors string
 
 	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 toast 弹出，
 	// 显隐与淡入淡出由 MyGo 托管
@@ -120,9 +108,10 @@ type App struct {
 
 // NewApp 构造界面状态：探测引擎与配置加载。
 func NewApp() *App {
-	a := &App{eng: engine.NewEngine()}
+	a := &App{eng: engine.NewEngine(), updateMirrors: params.DefaultMirrors()}
 	a.cfgPath, _ = config.Path() // 解析失败则不读写盘，选项维持默认
 	a.loadConfig()
+	a.updates = update.NewClient(a.updateMirrors)
 	return a
 }
 
@@ -152,6 +141,9 @@ func (a *App) Refresh() {
 
 // Engine 返回探测引擎（测试注入回包样本用）。
 func (a *App) Engine() *engine.Engine { return a.eng }
+
+// UpdateMirrors 返回当前生效的更新镜像列表（测试用）。
+func (a *App) UpdateMirrors() []string { return a.updateMirrors }
 
 // UpdateSource 返回当前更新源（测试与离屏快照用）。
 func (a *App) UpdateSource() update.Source { return a.updateSource }
@@ -352,6 +344,7 @@ func (a *App) openOptions() {
 	a.optResolve = c.Resolve
 	a.optKey = a.geoKey
 	a.optUpdateSource = updateSourceIndex(a.updateSource)
+	a.optMirrors = strings.Join(a.updateMirrors, ",")
 	a.optsOpen = true
 }
 
@@ -359,8 +352,8 @@ func (a *App) openOptions() {
 // 兜底配置回填的异常值（例如手工改坏的 config.toml）。
 func (a *App) applyOptions() {
 	iv, err := strconv.ParseFloat(strings.TrimSpace(a.optIV), 64)
-	if err != nil || iv < engine.MinIntervalSec || iv > engine.MaxIntervalSec {
-		a.show(fmt.Sprintf("间隔需在 %g ~ %g 秒之间", engine.MinIntervalSec, engine.MaxIntervalSec))
+	if err != nil || iv < params.MinIntervalSec || iv > params.MaxIntervalSec {
+		a.show(fmt.Sprintf("间隔需在 %g ~ %g 秒之间", params.MinIntervalSec, params.MaxIntervalSec))
 		return
 	}
 	c := a.eng.GetConfig()
@@ -379,9 +372,19 @@ func (a *App) applyOptions() {
 		a.updateSource = src
 		a.resetUpdateCheck()
 	}
+	// 更新镜像：无效项（非 HTTPS）被忽略并提示；列表变了就重建更新客户端。
+	mirrors, dropped := update.ParseMirrors(a.optMirrors)
+	if !slices.Equal(mirrors, a.updateMirrors) {
+		a.updateMirrors = mirrors
+		a.updates = update.NewClient(mirrors)
+	}
 	a.optsOpen = false
 	if err := a.saveConfig(c); err != nil {
 		a.show("选项已保存，但写入配置失败：" + err.Error())
+		return
+	}
+	if dropped > 0 {
+		a.show(fmt.Sprintf("选项已保存，已忽略 %d 个无效的镜像地址（须为 HTTPS）", dropped))
 		return
 	}
 	a.show("选项已保存")
@@ -395,13 +398,13 @@ func (a *App) loadConfig() {
 	}
 	kv := config.Read(a.cfgPath)
 	c := a.eng.GetConfig()
-	if iv, err := strconv.ParseFloat(kv["interval"], 64); err == nil && iv >= engine.MinIntervalSec && iv <= engine.MaxIntervalSec {
+	if iv, err := strconv.ParseFloat(kv["interval"], 64); err == nil && iv >= params.MinIntervalSec && iv <= params.MaxIntervalSec {
 		c.IntervalMS = int(iv*1000 + 0.5)
 	}
-	if v, err := strconv.Atoi(kv["size"]); err == nil && v >= engine.MinSize && v <= engine.MaxSize {
+	if v, err := strconv.Atoi(kv["size"]); err == nil && v >= params.MinSize && v <= params.MaxSize {
 		c.Size = v
 	}
-	if v, err := strconv.Atoi(kv["max_rows"]); err == nil && v >= 1 && v <= engine.MaxHops {
+	if v, err := strconv.Atoi(kv["max_rows"]); err == nil && v >= 1 && v <= params.MaxHops {
 		c.MaxRows = v
 	}
 	if v := kv["resolve"]; v == "0" || v == "1" {
@@ -413,6 +416,10 @@ func (a *App) loadConfig() {
 	a.latestSource = a.updateSource
 	a.installedRelease = strings.TrimSpace(kv["installed_release"])
 	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
+	// 写了这一项就按它解析（无效项被忽略，写空则只直连）；没写才用默认镜像。
+	if v, ok := kv["update_mirrors"]; ok {
+		a.updateMirrors, _ = update.ParseMirrors(v)
+	}
 }
 
 // saveConfig 保存选项时全量落盘。cfgPath 为空（解析失败或离屏测试环境）时跳过。
@@ -433,6 +440,7 @@ func (a *App) saveConfig(c engine.Config) error {
 		"resolve":              resolve,
 		"geo_key":              a.geoKey,
 		"update_source":        string(a.updateSource),
+		"update_mirrors":       strings.Join(a.updateMirrors, ","),
 		"installed_release":    a.installedRelease,
 		"installed_release_at": a.installedReleaseAt,
 	})

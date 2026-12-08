@@ -6,6 +6,8 @@ package tests
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/abluns/winmtr-go/internal/engine"
+	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
 	"github.com/abluns/winmtr-go/internal/update"
 )
@@ -31,7 +34,7 @@ func optsOpen(tt *ui.Tester) bool { return tt.HasText("间隔（秒）：") }
 
 func TestViewRendersTitleAndButtons(t *testing.T) {
 	a := newTestApp(t)
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	for _, txt := range []string{"WinMTR", "选项", "复制", "导出", "重置", "采用 Go + MyGo 开发", "检查更新"} {
 		if !tt.HasText(txt) {
 			t.Errorf("view should show %q, texts: %v", txt, tt.Texts())
@@ -49,7 +52,7 @@ func TestViewRendersTitleAndButtons(t *testing.T) {
 
 func TestOptionsSaveKeepsConfigAndCancelCloses(t *testing.T) {
 	a := newTestApp(t)
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +90,7 @@ func TestOptionsUpdateSourcePersists(t *testing.T) {
 	if got := a.UpdateSource(); got != update.SourceGitHub {
 		t.Fatalf("默认更新源 = %s，期望 GitHub", got)
 	}
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
@@ -109,9 +112,32 @@ func TestOptionsUpdateSourcePersists(t *testing.T) {
 	}
 }
 
+func TestMirrorFieldOnlyForGitHub(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("CDN加速镜像：") {
+		t.Fatalf("GitHub 源应显示 CDN 加速镜像，texts: %v", tt.Texts())
+	}
+	if err := tt.Click("GitCode"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("CDN加速镜像：") {
+		t.Fatalf("GitCode 源不应显示 CDN 加速镜像，texts: %v", tt.Texts())
+	}
+	if err := tt.Click("GitHub"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("CDN加速镜像：") {
+		t.Fatalf("切回 GitHub 后应重新显示 CDN 加速镜像，texts: %v", tt.Texts())
+	}
+}
+
 func TestApplyOptionsInterval(t *testing.T) {
 	a := newTestApp(t)
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +179,7 @@ func TestApplyOptionsInterval(t *testing.T) {
 
 func TestEscapeClosesDialogs(t *testing.T) {
 	a := newTestApp(t)
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +194,7 @@ func TestEscapeClosesDialogs(t *testing.T) {
 
 func TestCopyEmptyShowsToast(t *testing.T) {
 	a := newTestApp(t)
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	if err := tt.Click("复制"); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +216,7 @@ func TestTableRendersRows(t *testing.T) {
 	e.InjectMiss(id, 3, "目标主机不可达。")
 	a.Refresh()
 
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	for _, txt := range []string{"93.184.216.34", "1.1.1.1", "0.00%", "50.00%", "100.00%", "目标主机不可达。", "归属地"} {
 		if !tt.HasText(txt) {
 			t.Errorf("table should show %q, texts: %v", txt, tt.Texts())
@@ -216,7 +242,7 @@ func TestStatusPillReflectsRunning(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	a.Refresh()
-	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	want := "运行中 · 127.0.0.1 (127.0.0.1)"
 	found := false
 	for _, s := range tt.Texts() {
@@ -227,5 +253,60 @@ func TestStatusPillReflectsRunning(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("pill text missing, texts: %v", tt.Texts())
+	}
+}
+
+// writeConfig 往临时 %AppData% 写一份 config.toml。
+func writeConfig(t *testing.T, body string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("APPDATA"), "winmtr-go")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateMirrorsLoadFromConfig(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("Home", t.TempDir())
+	// 非 HTTPS 的项被忽略，其余按顺序保留。
+	writeConfig(t, `update_mirrors = "https://a.example/, http://bad.example, https://b.example/gh-proxy"`)
+
+	got := winui.NewApp().UpdateMirrors()
+	want := []string{"https://a.example/", "https://b.example/gh-proxy/"}
+	if len(got) != len(want) {
+		t.Fatalf("镜像 = %v，期望 %v", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Errorf("镜像[%d] = %q，期望 %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestUpdateMirrorsDefaultWhenUnset(t *testing.T) {
+	a := newTestApp(t)
+	if got := a.UpdateMirrors(); len(got) != len(params.DefaultMirrors()) {
+		t.Fatalf("未配置时应使用默认镜像，得到 %v", got)
+	}
+}
+
+func TestOptionsSaveKeepsUpdateMirrors(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("CDN加速镜像：") {
+		t.Fatalf("选项对话框在 GitHub 源下应显示 CDN 加速镜像，texts: %v", tt.Texts())
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	// 保存后镜像列表原样落盘，重启仍生效。
+	if got := winui.NewApp().UpdateMirrors(); len(got) != len(params.DefaultMirrors()) {
+		t.Fatalf("保存后镜像 = %v，期望默认列表", got)
 	}
 }

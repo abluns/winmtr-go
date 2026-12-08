@@ -1,4 +1,6 @@
-package update
+//go:build windows
+
+package tests
 
 import (
 	"context"
@@ -6,22 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-)
 
-// stubSourceBase 把某个来源的接口地址临时指向测试服务器。
-func stubSourceBase(t *testing.T, s Source, base string) {
-	t.Helper()
-	for i := range sourceSpecs {
-		if sourceSpecs[i].id != s {
-			continue
-		}
-		old := sourceSpecs[i].spec.base
-		sourceSpecs[i].spec.base = base
-		t.Cleanup(func() { sourceSpecs[i].spec.base = old })
-		return
-	}
-	t.Fatalf("来源 %s 不存在", s)
-}
+	"github.com/abluns/winmtr-go/internal/update"
+)
 
 func releaseJSON() string {
 	return `{
@@ -37,8 +26,8 @@ func releaseJSON() string {
 }
 
 func TestSourcesAndNormalize(t *testing.T) {
-	want := []Source{SourceGitHub, SourceGitCode}
-	got := Sources()
+	want := []update.Source{update.SourceGitHub, update.SourceGitCode}
+	got := update.Sources()
 	if len(got) != len(want) {
 		t.Fatalf("Sources() = %v", got)
 	}
@@ -47,17 +36,17 @@ func TestSourcesAndNormalize(t *testing.T) {
 			t.Fatalf("Sources()[%d] = %s，期望 %s", i, got[i], want[i])
 		}
 	}
-	if SourceName(SourceGitCode) != "GitCode" {
-		t.Fatalf("SourceName(GitCode) = %q", SourceName(SourceGitCode))
+	if update.SourceName(update.SourceGitCode) != "GitCode" {
+		t.Fatalf("SourceName(GitCode) = %q", update.SourceName(update.SourceGitCode))
 	}
-	cases := map[string]Source{
-		"":        SourceGitHub,
-		"GITHUB":  SourceGitHub,
-		"gitcode": SourceGitCode,
-		"unknown": SourceGitHub,
+	cases := map[string]update.Source{
+		"":        update.SourceGitHub,
+		"GITHUB":  update.SourceGitHub,
+		"gitcode": update.SourceGitCode,
+		"unknown": update.SourceGitHub,
 	}
 	for in, want := range cases {
-		if got := NormalizeSource(in); got != want {
+		if got := update.NormalizeSource(in); got != want {
 			t.Fatalf("NormalizeSource(%q) = %s，期望 %s", in, got, want)
 		}
 	}
@@ -65,13 +54,13 @@ func TestSourcesAndNormalize(t *testing.T) {
 
 func TestLatestFromSourceRequest(t *testing.T) {
 	cases := []struct {
-		source Source
+		source update.Source
 		path   string
 		query  string
 		accept string
 	}{
-		{SourceGitHub, "/repos/abluns/winmtr-go/releases/latest", "", "application/json"},
-		{SourceGitCode, "/repos/abluns/winmtr-go/releases/latest", "type=latest", "application/json"},
+		{update.SourceGitHub, "/repos/abluns/winmtr-go/releases/latest", "", "application/json"},
+		{update.SourceGitCode, "/repos/abluns/winmtr-go/releases/latest", "type=latest", "application/json"},
 	}
 	for _, c := range cases {
 		t.Run(string(c.source), func(t *testing.T) {
@@ -89,9 +78,8 @@ func TestLatestFromSourceRequest(t *testing.T) {
 				_, _ = w.Write([]byte(releaseJSON()))
 			}))
 			defer srv.Close()
-			stubSourceBase(t, c.source, srv.URL)
 
-			rel, err := LatestFromSource(context.Background(), c.source)
+			rel, err := update.NewClient(nil).LatestFromSourceBase(context.Background(), c.source, srv.URL)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,9 +103,8 @@ func TestGitHubAuthHeader(t *testing.T) {
 		_, _ = w.Write([]byte(releaseJSON()))
 	}))
 	defer srv.Close()
-	stubSourceBase(t, SourceGitHub, srv.URL)
 
-	if _, err := LatestFromSource(context.Background(), SourceGitHub); err != nil {
+	if _, err := update.NewClient(nil).LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL); err != nil {
 		t.Fatal(err)
 	}
 }
