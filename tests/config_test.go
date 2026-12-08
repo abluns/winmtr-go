@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/abluns/winmtr-go/internal/config"
 )
@@ -14,11 +15,12 @@ import (
 func TestConfigRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	in := map[string]string{
-		"interval": "0.15",
-		"size":     "128",
-		"max_rows": "20",
-		"resolve":  "1",
-		"geo_key":  "sk_geo_test",
+		"interval":      "0.15",
+		"size":          "128",
+		"max_rows":      "20",
+		"resolve":       "1",
+		"geo_key":       "sk_geo_test",
+		"update_source": "gitcode",
 	}
 	if err := config.Write(path, in); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -33,6 +35,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	for _, want := range []string{
 		"interval = 0.15", "size = 128", "max_rows = 20", "resolve = 1", `geo_key = "sk_geo_test"`,
+		`update_source = "gitcode"`,
 	} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("TOML 缺少 %q，内容：\n%s", want, b)
@@ -64,5 +67,94 @@ func TestConfigMissingFile(t *testing.T) {
 	kv := config.Read(filepath.Join(t.TempDir(), "missing.toml"))
 	if len(kv) != 0 {
 		t.Errorf("missing file should return empty map, got %v", kv)
+	}
+}
+
+// TestConfigWriteLeavesNoTempFile 写入走临时文件原子替换，成功后目录里只剩配置本身。
+func TestConfigWriteLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := config.Write(path, map[string]string{"interval": "1", "size": "64"}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	// 覆盖已有的配置也必须原子替换，不能写一半
+	if err := config.Write(path, map[string]string{"interval": "2", "size": "128"}); err != nil {
+		t.Fatalf("Write again: %v", err)
+	}
+	if got := config.Read(path)["interval"]; got != "2" {
+		t.Errorf("interval = %q, want 2", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("写入后目录残留：%v", names)
+	}
+}
+
+// TestConfigWriteRetriesTransientFailure 复现「写入被瞬时拒绝」：目标短暂不可
+// 替换（杀软扫描、句柄占用）应在退避后写成功，而不是直接把错误抛给用户。
+func TestConfigWriteRetriesTransientFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := config.Write(path, map[string]string{"interval": "1"}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o644)
+	// 第一次尝试会失败，退避期间解除只读，第二次尝试应成功
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = os.Chmod(path, 0o644)
+	}()
+
+	if err := config.Write(path, map[string]string{"interval": "3"}); err != nil {
+		t.Fatalf("瞬时拒绝后应重试成功，实际：%v", err)
+	}
+	if got := config.Read(path)["interval"]; got != "3" {
+		t.Errorf("interval = %q, want 3", got)
+	}
+}
+
+// TestConfigWriteFailureKeepsOldContent 替换失败时旧配置必须原样保留。
+// 只读目标让 Windows 拒绝 rename（同一路径下 Unix 也会被目录权限拦下），
+// 覆盖的是「写到一半损坏」这类真实风险。
+func TestConfigWriteFailureKeepsOldContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	old := map[string]string{"interval": "1.5", "geo_key": "sk_old"}
+	if err := config.Write(path, old); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// 复位只读，保证 TempDir 清理与后续读取都不受影响
+	defer os.Chmod(path, 0o644)
+
+	if err := config.Write(path, map[string]string{"interval": "9"}); err == nil {
+		t.Fatal("写入只读目标应返回错误")
+	}
+	out := config.Read(path)
+	if out["interval"] != old["interval"] || out["geo_key"] != old["geo_key"] {
+		t.Errorf("失败后旧配置被破坏：%v", out)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("失败后残留临时文件：%v", names)
 	}
 }

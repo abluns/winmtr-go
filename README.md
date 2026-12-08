@@ -14,7 +14,7 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 - 归属地列：主机名后显示每跳 IP 归属地（国家/省/市/区县/运营商，数据源 aimole `/api/v1/ip`，需在选项中配置 API Key）；保留地址本地标注「局域网 / 本机」，不耗配额；每个 IP 全程只查一次，探测跑多久都不会重复请求
 - 结果一键复制（TSV，可直接粘贴进 Excel）或导出 txt
 - 统计可随时一键重置
-- 手动检查更新：点击页脚「检查更新」查询 GitCode 发行版（30 秒冷却），有新版本时点击下载、校验 SHA256 后由辅助进程覆盖并重启
+- 手动检查更新：点击页脚「检查更新」按选项里选定的来源（GitHub / GitCode，默认 GitHub）查询发行版（30 秒冷却），有新版本时点击下载、校验 SHA256 后由辅助进程覆盖并重启
 - 路径变化自动重置该跳统计，与 WinMTR 行为一致
 - 无响应的跳原样保留在路径中（不跳号、不截断），并区分「请求超时」与「ICMP 请求被拒绝」等真实错误，不会一律误报成主机没有响应
 
@@ -40,10 +40,10 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 ```
 python build.py                # 版本号取自 internal/ui/app.go
-python build.py 0.2.3          # 指定版本号
+python build.py 0.2.4          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.3" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.4" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -81,7 +81,7 @@ internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机
 internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
 internal/config/            TOML 配置读写（%AppData%\winmtr-go\config.toml）
 internal/ui/                MyGo 界面：主题、标题栏、控制条、结果表格、对话框、toast、更新入口
-internal/update/            GitCode 发行版检查、下载校验（SHA256）与覆盖重启
+internal/update/            GitHub / GitCode 发行版检查、下载校验（SHA256）与覆盖重启
 tests/                      全部单元测试（引擎、归属地、界面、配置、更新模块）
 tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR 后运行）
 ```
@@ -94,9 +94,9 @@ tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR �
 
 ## 更新
 
-点击页脚「检查更新」时才请求 GitCode 发行版（`https://api.gitcode.com/api/v5/repos/abluns/winmtr-go/releases/latest`），不在启动时自动检查，避免用户量上来后频繁请求触发 GitCode 限流；失败不影响使用，页脚版本号后显示状态：`检查更新` / `正在检查更新…` / `已是最新版本` / `发现新版本 x.y.z，点击下载更新`。
+点击页脚「检查更新」时才请求发行版接口，地址按选项对话框里的「更新源」决定（GitHub 默认，可切到 GitCode），不在启动时自动检查，避免用户量上来后频繁请求触发接口限流；失败不影响使用，页脚版本号后显示状态：`检查更新` / `正在检查更新…` / `已是最新版本` / `发现新版本 x.y.z，点击下载更新`。
 
 - 点击状态文字：有更新时弹确认框，否则重新检查；两次检查间隔至少 30 秒，冷却期内点击只短暂提示「刚检查过，请稍后再试」，不发起请求
-- 下载到系统临时目录，优先用 GitCode 附件的 `sha256` digest，没有时回退 `.sha256` 文件；两者都没有则拒绝更新
+- 下载到系统临时目录，优先用发行版附件的 `sha256` digest（GitHub 与 GitCode 都带），没有时回退 `.sha256` 文件；两者都没有则拒绝更新
 - 校验通过后启动辅助进程，等主程序退出再原子覆盖 exe 并重启；安装记录写入 `config.toml` 的 `installed_release` / `installed_release_at`，同版本重发（时间更晚）才提示，避免同一版本反复打扰
 - 发行版约定：tag 为 `v<版本号>`，附带 `winmtr-go.exe` 与 `winmtr-go.exe.sha256`（`build.py` 构建时自动生成后者）

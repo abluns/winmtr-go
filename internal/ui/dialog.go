@@ -28,7 +28,7 @@ func (a *App) dialogs(c *ui.Context) {
 			title = "更新到 " + displayVersion(a.latestRelease.TagName)
 		}
 		switch ui.AlertDialog(c, &a.askUpdate, title,
-			"将从 GitCode 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。",
+			"将从 "+update.SourceName(a.latestSource)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。",
 			"取消", "下载并安装") {
 		case 1:
 			a.beginUpdateDownload()
@@ -90,6 +90,11 @@ func (a *App) optionsBody(c *ui.Context) {
 			ui.Checkbox(c, &a.optResolve, "")
 		})
 		a.optRow(c, "归属地APIKey：", "KEY输入", &a.optKey)
+		// 更新源：页脚「检查更新」与下载都按这里选定的来源请求。
+		ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+			ui.Text(c, "更新源：").Width(134).SingleLine()
+			ui.Segmented(c, &a.optUpdateSource, "GitHub", "GitCode").Label("更新源")
+		})
 	})
 	dialogFooter(c, func() {
 		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(9).Children(func() {

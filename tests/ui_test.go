@@ -14,6 +14,7 @@ import (
 
 	"github.com/abluns/winmtr-go/internal/engine"
 	winui "github.com/abluns/winmtr-go/internal/ui"
+	"github.com/abluns/winmtr-go/internal/update"
 )
 
 // newTestApp 构造离屏 App：配置指向临时目录，不读写真实 %AppData%
@@ -78,6 +79,33 @@ func TestOptionsSaveKeepsConfigAndCancelCloses(t *testing.T) {
 	}
 	if optsOpen(tt) {
 		t.Error("cancel should close the dialog")
+	}
+}
+
+func TestOptionsUpdateSourcePersists(t *testing.T) {
+	a := newTestApp(t)
+	if got := a.UpdateSource(); got != update.SourceGitHub {
+		t.Fatalf("默认更新源 = %s，期望 GitHub", got)
+	}
+	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("更新源：") {
+		t.Fatalf("选项对话框应显示更新源，texts: %v", tt.Texts())
+	}
+	if err := tt.Click("GitCode"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.UpdateSource(); got != update.SourceGitCode {
+		t.Fatalf("保存后更新源 = %s，期望 GitCode", got)
+	}
+	// 重新构造 App 验证落盘回填。
+	if got := winui.NewApp().UpdateSource(); got != update.SourceGitCode {
+		t.Fatalf("重启后更新源 = %s，期望 GitCode", got)
 	}
 }
 

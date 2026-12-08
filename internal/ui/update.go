@@ -1,9 +1,9 @@
 //go:build windows
 
-// 更新检查：点击页脚状态手动检查 GitCode 发行版并展示状态（30 秒冷却，不
-// 在启动时自动检查，避免用户量上来后频繁请求触发 GitCode 限流）；有更新时下载、
-// 校验 SHA256，交给辅助进程覆盖 exe 并重启。网络请求一律在后台 goroutine，
-// 结果经 win.Update 回主线程，界面状态只在主线程读写。
+// 更新检查：点击页脚状态手动检查发行版（GitHub / GitCode 按选项设置，默认
+// GitHub）并展示状态（30 秒冷却，不在启动时自动检查，避免用户量上来后频繁请求
+// 触发接口限流）；有更新时下载、校验 SHA256，交给辅助进程覆盖 exe 并重启。
+// 网络请求一律在后台 goroutine，结果经 win.Update 回主线程，界面状态只在主线程读写。
 package ui
 
 import (
@@ -23,7 +23,7 @@ import (
 )
 
 // updateCheckCooldown 两次手动检查更新的最小间隔，防止连点或脚本频繁请求
-// 触发 GitCode API 限流（429）。
+// 触发接口限流（429）。
 const updateCheckCooldown = 30 * time.Second
 
 // CheckUpdate 点击页脚状态时查询最新发行版。冷却期内重复点击不发起请求，
@@ -38,6 +38,7 @@ func (a *App) CheckUpdate() {
 		return
 	}
 	a.updateLastCheck = time.Now()
+	src := a.updateSource
 	a.updateChecking = true
 	a.updateErr = ""
 	a.win.Invalidate()
@@ -45,18 +46,23 @@ func (a *App) CheckUpdate() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		rel, err := update.Latest(ctx)
+		rel, err := update.LatestFromSource(ctx, src)
 		win.Update(func() {
 			a.updateChecking = false
+			// 检查期间用户在选项里切换了来源，旧来源的结果直接丢弃。
+			if src != a.updateSource {
+				return
+			}
 			a.updateChecked = true
 			a.latestRelease = nil
+			a.latestSource = src
 			a.updateAvailable = false
 			a.updateNoRelease = false
 			switch {
 			case errors.Is(err, update.ErrNoRelease):
 				a.updateNoRelease = true
 			case err != nil:
-				a.updateErr = "检查更新失败：" + err.Error()
+				a.updateErr = "检查更新失败（" + update.SourceName(src) + "）：" + err.Error()
 			default:
 				a.latestRelease = rel
 				installedAt, _ := time.Parse(time.RFC3339, a.installedReleaseAt)

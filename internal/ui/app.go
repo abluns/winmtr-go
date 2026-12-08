@@ -40,7 +40,7 @@ const (
 )
 
 // appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
-var appVersion = "0.2.3"
+var appVersion = "0.2.4"
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {
@@ -82,14 +82,18 @@ type App struct {
 	cfgPath string
 	geoKey  string // 归属地接口 KEY（选项对话框配置，随选项落盘 config.toml）
 
+	// updateSource 是检查更新使用的来源（选项对话框配置，随选项落盘 config.toml）。
+	updateSource update.Source
+
 	Logo *mygoui.Bitmap // 标题栏 LOGO 位图，由 main 注入；nil 时界面退化为纯文字
 
 	// 自动更新状态。网络结果与下载进度经 win.Update 回主线程后才写这里。
-	installedRelease   string // 最近一次成功安装的 tag（config.toml）
-	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
+	installedRelease   string        // 最近一次成功安装的 tag（config.toml）
+	installedReleaseAt string        // 该 tag 的发布时间（RFC3339）
+	latestSource       update.Source // latestRelease 所属的来源
 	updateChecking     bool
 	updateChecked      bool
-	updateLastCheck    time.Time // 上次发起检查的时刻；30 秒冷却防频繁请求触发 GitCode 限流
+	updateLastCheck    time.Time // 上次发起检查的时刻；30 秒冷却防频繁请求触发接口限流
 	updateHintUntil    time.Time // 冷却期内点击被拒后的提示展示截止时刻
 	updateErr          string
 	updateNoRelease    bool
@@ -115,6 +119,8 @@ type App struct {
 	optMaxRows string // 列表中的最大主机数
 	optKey     string // 归属地 API Key
 	optResolve bool   // 解析名称
+	// optUpdateSource 是更新源分段控件的选中索引，保存时换算成 update.Source。
+	optUpdateSource int
 
 	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 c.Toast 弹出，
 	// 显隐与淡入淡出由 MyGo 托管
@@ -155,6 +161,9 @@ func (a *App) Refresh() {
 
 // Engine 返回探测引擎（测试注入回包样本用）。
 func (a *App) Engine() *engine.Engine { return a.eng }
+
+// UpdateSource 返回当前更新源（测试与离屏快照用）。
+func (a *App) UpdateSource() update.Source { return a.updateSource }
 
 // StartSync 同步开始探测（--shot 与测试用；窗口版走 toggle 的异步路径）
 func (a *App) StartSync(target string) error {
@@ -340,6 +349,7 @@ func (a *App) openOptions() {
 	a.optMaxRows = strconv.Itoa(c.MaxRows)
 	a.optResolve = c.Resolve
 	a.optKey = a.geoKey
+	a.optUpdateSource = updateSourceIndex(a.updateSource)
 	a.optsOpen = true
 }
 
@@ -371,6 +381,11 @@ func (a *App) applyOptions() {
 		a.geoKey = key
 		a.geo.Reset()
 	}
+	// 更新源切换后清空旧来源的检查结果，页脚回到「检查更新」，下次检查按新来源请求。
+	if src := updateSourceAt(a.optUpdateSource); src != a.updateSource {
+		a.updateSource = src
+		a.resetUpdateCheck()
+	}
 	a.optsOpen = false
 	if err := a.saveConfig(c); err != nil {
 		a.show("选项已保存，但写入配置失败：" + err.Error())
@@ -401,6 +416,8 @@ func (a *App) loadConfig() {
 	}
 	a.eng.SetConfig(c)
 	a.geoKey = strings.TrimSpace(kv["geo_key"])
+	a.updateSource = update.NormalizeSource(kv["update_source"])
+	a.latestSource = a.updateSource
 	a.installedRelease = strings.TrimSpace(kv["installed_release"])
 	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
 }
@@ -422,9 +439,41 @@ func (a *App) saveConfig(c engine.Config) error {
 		"max_rows":             strconv.Itoa(c.MaxRows),
 		"resolve":              resolve,
 		"geo_key":              a.geoKey,
+		"update_source":        string(a.updateSource),
 		"installed_release":    a.installedRelease,
 		"installed_release_at": a.installedReleaseAt,
 	})
+}
+
+// updateSourceIndex 返回来源在分段控件里的索引，未知值退回 GitHub（0）。
+func updateSourceIndex(s update.Source) int {
+	for i, v := range update.Sources() {
+		if v == s {
+			return i
+		}
+	}
+	return 0
+}
+
+// updateSourceAt 返回分段控件索引对应的来源，越界时退回 GitHub。
+func updateSourceAt(i int) update.Source {
+	sources := update.Sources()
+	if i < 0 || i >= len(sources) {
+		return update.SourceGitHub
+	}
+	return sources[i]
+}
+
+// resetUpdateCheck 清空当前来源的检查结果与冷却，切换来源后页脚回到「检查更新」。
+func (a *App) resetUpdateCheck() {
+	a.updateChecked = false
+	a.updateNoRelease = false
+	a.updateErr = ""
+	a.latestRelease = nil
+	a.latestSource = a.updateSource
+	a.updateAvailable = false
+	a.updateLastCheck = time.Time{}
+	a.updateHintUntil = time.Time{}
 }
 
 // hostFull 主机名的完整文本（悬停提示与复制/导出的 TSV 共用同一口径）

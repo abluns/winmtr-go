@@ -9,8 +9,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
+)
+
+// 写盘被瞬时拒绝时的尝试次数与退避基数。杀毒软件实时扫描、其他进程短暂持有
+// 句柄都会让 open/rename 报 Access is denied，几十毫秒后即恢复；选项保存跑在
+// UI 主线程，总等待约 150ms 可以接受。
+const (
+	writeAttempts = 3
+	writeBackoff  = 50 * time.Millisecond
 )
 
 // Path 配置文件路径：%AppData%\winmtr-go\config.toml
@@ -41,9 +50,6 @@ func Read(path string) map[string]string {
 // 已知的数值键写成 TOML 数值，其余写成字符串；解析不了的值保留原样，避免
 // 手工编辑的坏值被静默改成别的配置。
 func Write(path string, kv map[string]string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	doc := make(map[string]any, len(kv))
 	for k, v := range kv {
 		doc[k] = value(k, v)
@@ -53,7 +59,51 @@ func Write(path string, kv map[string]string) error {
 	if err := toml.NewEncoder(&b).Encode(doc); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	return writeFile(path, b.String())
+}
+
+// writeFile 把配置落到 path：先写同目录临时文件再原子替换，写到一半被中断也
+// 不会留下截断的配置；目标被短暂占用时按退避重试。
+func writeFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	var err error
+	for i := 0; i < writeAttempts; i++ {
+		if i > 0 {
+			time.Sleep(time.Duration(i) * writeBackoff)
+		}
+		if err = writeAtomic(path, []byte(content)); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// writeAtomic 用同目录临时文件 + rename 原子替换目标。临时文件必须与目标同卷
+// 才能 rename，因此建在目标目录内。临时文件权限是 0600 而非 0644：配置里有
+// 明文 API Key，Unix 下收紧更合适（Windows 由目录 ACL 决定，无差别）。
+func writeAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	// rename 成功后目标已接管该文件，这里的删除是空操作；失败时清掉临时文件。
+	// 临时文件被占用删不掉时最多残留一个不被读取的隐藏文件，不影响配置。
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // value 把程序内部的文本值转成 TOML 原生类型；不认识或非法的值原样保留。
