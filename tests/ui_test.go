@@ -109,14 +109,14 @@ func TestOptionsUpdateSourcePersists(t *testing.T) {
 	}
 }
 
-func TestApplyOptionsValidatesRanges(t *testing.T) {
+func TestApplyOptionsInterval(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.View, winui.WinWidth, winui.WinHeight)
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
-	// 点进「间隔」输入框（按原生命名聚焦），全选后键入越界值
-	if err := tt.Click("间隔输入"); err != nil {
+	// 点击表单标签聚焦原生数字输入；越界值由 DecimalInput 拦下，不回写绑定值
+	if err := tt.Click("间隔（秒）："); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(ui.Ctrl, ui.KeyA)
@@ -124,15 +124,18 @@ func TestApplyOptionsValidatesRanges(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("间隔需在") {
-		t.Errorf("expected range toast, texts: %v", tt.Texts())
+	if optsOpen(tt) {
+		t.Error("save should close the dialog")
 	}
-	if !optsOpen(tt) {
-		t.Error("invalid input should keep the dialog open")
+	if c := a.Engine().GetConfig(); c.IntervalMS != 1000 {
+		t.Errorf("out-of-range input changed IntervalMS = %d, want 1000", c.IntervalMS)
 	}
 
-	// 合法值走保存路径：重新聚焦输入框（上一轮焦点落在保存按钮上）
-	if err := tt.Click("间隔输入"); err != nil {
+	// 合法值走保存路径
+	if err := tt.Click("选项"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("间隔（秒）："); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(ui.Ctrl, ui.KeyA)

@@ -31,14 +31,13 @@ func TestShot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ico, err := os.ReadFile(filepath.Join("..", "assets", "icon.ico"))
+	png, err := os.ReadFile(filepath.Join("..", "assets", "icon.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, logo := winui.IconAssets(ico)
 
 	a := winui.NewApp()
-	a.Logo = logo
+	a.Logo = winui.DecodeLogo(png)
 	a.Refresh() // 取默认配置，否则页脚的间隔/包大小会显示为 0
 
 	renderShot(t, a, filepath.Join(dir, "mygo-empty.png"))

@@ -7,8 +7,10 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +42,7 @@ const (
 )
 
 // appVersion 当前版本号；发布构建经 -X github.com/abluns/winmtr-go/internal/ui.appVersion 注入
-var appVersion = "0.2.4"
+var appVersion = "0.2.5"
 
 // snapshot 渲染所需的引擎快照
 type snapshot struct {
@@ -56,20 +58,7 @@ type snapshot struct {
 // 数据不再变化，400ms 轮询若照旧请求重绘，空闲窗口也会一直重绘。
 func (s snapshot) same(o snapshot) bool {
 	return s.running == o.running && s.target == o.target && s.dest == o.dest &&
-		s.probes == o.probes && s.cfg == o.cfg && slicesEqualRows(s.rows, o.rows)
-}
-
-// slicesEqualRows 逐行比较快照数据
-func slicesEqualRows(a, b []engine.Row) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+		s.probes == o.probes && s.cfg == o.cfg && slices.Equal(s.rows, o.rows)
 }
 
 // App 界面状态。控件直接绑定导出字段；窗口外（--shot 与测试）win 为 nil。
@@ -94,7 +83,6 @@ type App struct {
 	updateChecking     bool
 	updateChecked      bool
 	updateLastCheck    time.Time // 上次发起检查的时刻；30 秒冷却防频繁请求触发接口限流
-	updateHintUntil    time.Time // 冷却期内点击被拒后的提示展示截止时刻
 	updateErr          string
 	updateNoRelease    bool
 	latestRelease      *update.Release
@@ -114,17 +102,20 @@ type App struct {
 	rows mygoui.ListState // 表格的行/列状态（列宽随用户拖拽保存在内存）
 
 	optsOpen   bool
-	optIV      string // 间隔（秒）
-	optSize    string // Ping 大小（字节）
-	optMaxRows string // 列表中的最大主机数
-	optKey     string // 归属地 API Key
-	optResolve bool   // 解析名称
+	optIV      string  // 间隔（秒），DecimalInput 绑定
+	optSize    float64 // Ping 大小（字节），NumberInput 绑定
+	optMaxRows float64 // 列表中的最大主机数，NumberInput 绑定
+	optKey     string  // 归属地 API Key
+	optResolve bool    // 解析名称
 	// optUpdateSource 是更新源分段控件的选中索引，保存时换算成 update.Source。
 	optUpdateSource int
 
-	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 c.Toast 弹出，
+	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 toast 弹出，
 	// 显隐与淡入淡出由 MyGo 托管
 	pendingToast string
+	// pendingToastID 非空时按固定 ID 弹出：同 ID 再次弹出会原位更新并重新计时，
+	// 用于冷却剩余秒数这类需要反复刷新的提示，避免叠出多条 toast
+	pendingToastID string
 }
 
 // NewApp 构造界面状态：探测引擎与配置加载。
@@ -265,6 +256,17 @@ func (a *App) notify(msg string) {
 // show 弹出 toast（主线程调用）：置入待弹消息，下一帧经原生 c.Toast 呈现。
 func (a *App) show(msg string) {
 	a.pendingToast = msg
+	a.pendingToastID = ""
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+// showToast 按固定 ID 弹出或刷新一条 toast（主线程调用）：同 ID 重复调用会
+// 原位更新文案并重新计时，不叠加多条，适合冷却剩余秒数这类反复刷新的提示。
+func (a *App) showToast(id, msg string) {
+	a.pendingToast = msg
+	a.pendingToastID = id
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -345,35 +347,26 @@ func safeFileName(s string) string {
 func (a *App) openOptions() {
 	c := a.eng.GetConfig()
 	a.optIV = strconv.FormatFloat(float64(c.IntervalMS)/1000, 'f', -1, 64)
-	a.optSize = strconv.Itoa(c.Size)
-	a.optMaxRows = strconv.Itoa(c.MaxRows)
+	a.optSize = float64(c.Size)
+	a.optMaxRows = float64(c.MaxRows)
 	a.optResolve = c.Resolve
 	a.optKey = a.geoKey
 	a.optUpdateSource = updateSourceIndex(a.updateSource)
 	a.optsOpen = true
 }
 
-// applyOptions 校验并保存选项（范围与选项对话框的提示一致）
+// applyOptions 校验并保存选项。数字输入已由原生控件限制在范围内，这里只
+// 兜底配置回填的异常值（例如手工改坏的 config.toml）。
 func (a *App) applyOptions() {
 	iv, err := strconv.ParseFloat(strings.TrimSpace(a.optIV), 64)
 	if err != nil || iv < engine.MinIntervalSec || iv > engine.MaxIntervalSec {
 		a.show(fmt.Sprintf("间隔需在 %g ~ %g 秒之间", engine.MinIntervalSec, engine.MaxIntervalSec))
 		return
 	}
-	size, err := strconv.Atoi(strings.TrimSpace(a.optSize))
-	if err != nil || size < engine.MinSize || size > engine.MaxSize {
-		a.show(fmt.Sprintf("Ping大小需在 %d ~ %d 字节之间", engine.MinSize, engine.MaxSize))
-		return
-	}
-	maxRows, err := strconv.Atoi(strings.TrimSpace(a.optMaxRows))
-	if err != nil || maxRows < 1 || maxRows > engine.MaxHops {
-		a.show(fmt.Sprintf("最大主机数需在 1 ~ %d 之间", engine.MaxHops))
-		return
-	}
 	c := a.eng.GetConfig()
 	c.IntervalMS = int(float64(iv*1000) + 0.5)
-	c.Size = size
-	c.MaxRows = maxRows
+	c.Size = int(math.Round(a.optSize))
+	c.MaxRows = int(math.Round(a.optMaxRows))
 	c.Resolve = a.optResolve
 	a.eng.SetConfig(c)
 	// KEY 变更后清空归属地缓存，已有 IP 按新 KEY 重新查询
@@ -473,7 +466,6 @@ func (a *App) resetUpdateCheck() {
 	a.latestSource = a.updateSource
 	a.updateAvailable = false
 	a.updateLastCheck = time.Time{}
-	a.updateHintUntil = time.Time{}
 }
 
 // hostFull 主机名的完整文本（悬停提示与复制/导出的 TSV 共用同一口径）

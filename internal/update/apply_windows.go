@@ -21,12 +21,8 @@ import (
 const ApplyFlag = "--apply-update"
 
 var (
-	kernel32      = syscall.NewLazyDLL("kernel32.dll")
-	user32        = syscall.NewLazyDLL("user32.dll")
-	procOpenProc  = kernel32.NewProc("OpenProcess")
-	procWaitFor   = kernel32.NewProc("WaitForSingleObject")
-	procCloseProc = kernel32.NewProc("CloseHandle")
-	procMessage   = user32.NewProc("MessageBoxW")
+	user32      = syscall.NewLazyDLL("user32.dll")
+	procMessage = user32.NewProc("MessageBoxW")
 )
 
 // LaunchApply 复制一份当前程序作为更新辅助进程，等主程序退出后覆盖 target 并重启。
@@ -102,17 +98,14 @@ func RunApplyHelper(args []string) int {
 
 // waitForProcess 等到指定进程退出。拿不到句柄时退化为等待一秒。
 func waitForProcess(pid int) {
-	const (
-		synchronize = 0x00100000
-		infinite    = 0xFFFFFFFF
-	)
-	h, _, _ := procOpenProc.Call(synchronize, 0, uintptr(uint32(pid)))
-	if h == 0 {
+	p, err := os.FindProcess(pid)
+	if err != nil {
 		time.Sleep(time.Second)
 		return
 	}
-	defer procCloseProc.Call(h)
-	procWaitFor.Call(h, infinite)
+	if _, err := p.Wait(); err != nil {
+		time.Sleep(time.Second)
+	}
 }
 
 // ReplaceFile 先复制到同目录临时文件，再原子替换目标，避免写一半损坏原程序。

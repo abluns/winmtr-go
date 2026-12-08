@@ -40,10 +40,10 @@ WinMTR 的 Go 重制版：网络路径质量分析（MTR）工具。基于 Windo
 
 ```
 python build.py                # 版本号取自 internal/ui/app.go
-python build.py 0.2.4          # 指定版本号
+python build.py 0.2.5          # 指定版本号
 python build.py --fix          # 先自动 gofmt/goimports
 python build.py --check        # 只跑检查与测试
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.4" -o bin/winmtr-go.exe .
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/ui.appVersion=0.2.5" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台（省略会回归黑框问题）；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -56,7 +56,9 @@ go vet ./...
 go test ./...
 ```
 
-图标由 `rsrc_windows_amd64.syso` 提供（构建时自动链接进 PE 资源节）。若修改了 `assets/icon.ico`，需重新生成后再构建：
+exe 文件图标由 `rsrc_windows_amd64.syso` 提供（构建时自动链接进 PE 资源节），
+运行时窗口/任务栏图标与标题栏 LOGO 直接使用 `assets/icon.png`。若修改了
+`assets/icon.ico`，需重新生成资源对象后再构建：
 
 ```
 go run github.com/akavel/rsrc@latest -ico assets/icon.ico -o rsrc_windows_amd64.syso
@@ -73,9 +75,10 @@ WINMTR_SHOT_DIR=../shots go test ./tests -run TestShot -v
 
 ```
 main.go                     程序入口：窗口创建、启动参数、更新辅助进程分支
-icon.go                     图标资源：嵌入 ICO，交给 internal/ui 解码
+icon.go                     图标资源：嵌入 PNG，交给 internal/ui 解码 LOGO
 build.py                    一键构建脚本（检查、测试、编译、SHA256）
-assets/icon.ico             图标源文件
+assets/icon.png             运行时窗口图标与标题栏 LOGO
+assets/icon.ico             exe 文件图标源文件（rsrc 生成资源对象用）
 rsrc_windows_amd64.syso     编译时自动链接的资源对象（exe 文件图标）
 internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机名提取
 internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
@@ -96,7 +99,7 @@ tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR �
 
 点击页脚「检查更新」时才请求发行版接口，地址按选项对话框里的「更新源」决定（GitHub 默认，可切到 GitCode），不在启动时自动检查，避免用户量上来后频繁请求触发接口限流；失败不影响使用，页脚版本号后显示状态：`检查更新` / `正在检查更新…` / `已是最新版本` / `发现新版本 x.y.z，点击下载更新`。
 
-- 点击状态文字：有更新时弹确认框，否则重新检查；两次检查间隔至少 30 秒，冷却期内点击只短暂提示「刚检查过，请稍后再试」，不发起请求
+- 点击状态文字：有更新时弹确认框，否则重新检查；两次检查间隔至少 30 秒，冷却期内点击只弹 toast 提示「刚检查过，请稍后再试（剩余 x 秒）」，每次点击刷新剩余秒数，状态文字保持原样，不发起请求
 - 下载到系统临时目录，优先用发行版附件的 `sha256` digest（GitHub 与 GitCode 都带），没有时回退 `.sha256` 文件；两者都没有则拒绝更新
 - 校验通过后启动辅助进程，等主程序退出再原子覆盖 exe 并重启；安装记录写入 `config.toml` 的 `installed_release` / `installed_release_at`，同版本重发（时间更晚）才提示，避免同一版本反复打扰
 - 发行版约定：tag 为 `v<版本号>`，附带 `winmtr-go.exe` 与 `winmtr-go.exe.sha256`（`build.py` 构建时自动生成后者）

@@ -26,15 +26,19 @@ import (
 // 触发接口限流（429）。
 const updateCheckCooldown = 30 * time.Second
 
+// updateCooldownTipID 冷却提示的 toast ID：固定不变，连续点击时原位刷新剩余
+// 秒数并重新计时，不叠出多条提示。
+const updateCooldownTipID = "update-cooldown"
+
 // CheckUpdate 点击页脚状态时查询最新发行版。冷却期内重复点击不发起请求，
-// 只短暂提示；失败只在页脚状态显示，不弹框打扰。
+// 只弹出一条带剩余秒数的 toast 提示（每次点击刷新），状态文字保持不变。
 func (a *App) CheckUpdate() {
 	if a.updateChecking || a.win == nil {
 		return
 	}
 	if remain := updateCheckCooldown - time.Since(a.updateLastCheck); remain > 0 {
-		a.updateHintUntil = time.Now().Add(3 * time.Second)
-		a.win.Invalidate()
+		secs := int((remain + time.Second - 1) / time.Second)
+		a.showToast(updateCooldownTipID, fmt.Sprintf("刚检查过，请稍后再试（剩余 %d 秒）", secs))
 		return
 	}
 	a.updateLastCheck = time.Now()
@@ -82,8 +86,6 @@ func (a *App) updateStatusText() string {
 		return "正在下载更新…"
 	case a.updateErr != "":
 		return "检查更新失败"
-	case a.updateHintUntil.After(time.Now()):
-		return "刚检查过，请稍后再试"
 	case a.updateNoRelease:
 		return "仓库还没有发布版本"
 	case a.latestRelease != nil && a.updateAvailable:

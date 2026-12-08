@@ -13,11 +13,15 @@ import (
 // 每帧按当前状态重建一遍。
 func (a *App) View(c *ui.Context) {
 	c.SetTheme(theme())
-	// 待弹 toast 交给原生 c.Toast：置入即清，显隐与淡入淡出由 MyGo 托管
+	// 待弹 toast 交给原生 toast：置入即清，显隐与淡入淡出由 MyGo 托管
 	if a.pendingToast != "" {
-		msg := a.pendingToast
-		a.pendingToast = ""
-		c.Toast(msg)
+		msg, id := a.pendingToast, a.pendingToastID
+		a.pendingToast, a.pendingToastID = "", ""
+		if id != "" {
+			c.AddToast(ui.Toast{ID: id, Title: msg})
+		} else {
+			c.Toast(msg)
+		}
 	}
 	// 根节点由 MyGo 铺主题背景色，这里不再自铺底色
 	ui.Column(c).Fill().Children(func() {
@@ -43,7 +47,7 @@ func (a *App) titleBar(c *ui.Context) {
 	})
 }
 
-// logoView 标题栏 LOGO（18dp，取自 icon.ico 最大条目），按需缩放交给 GPU
+// logoView 标题栏 LOGO（18dp，取自 icon.png），按需缩放交给 GPU
 func (a *App) logoView(c *ui.Context) {
 	if a.Logo == nil {
 		return
@@ -51,13 +55,14 @@ func (a *App) logoView(c *ui.Context) {
 	ui.Image(c, a.Logo).Size(18, 18).Shrink(0)
 }
 
-// titleText 标题：WinMTR（主色 -Go）+ 副标题
+// titleText 标题：WinMTR（主色 -Go）+ 副标题。同一段落内分段设样式，
+// 由原生 RichText 负责排版与基线对齐。
 func (a *App) titleText(c *ui.Context) {
-	ui.Row(c).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "WinMTR").FontSize(13.5).FontWeight(600).SingleLine()
-		ui.Text(c, "-Go").FontSize(13.5).FontWeight(600).TextColor(c.Theme().Accent).SingleLine()
-		ui.Text(c, " · 网络路径质量分析").FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
-	})
+	ui.RichText(c).Children(func() {
+		ui.Text(c, "WinMTR").FontSize(13.5).FontWeight(600)
+		ui.Text(c, "-Go").FontSize(13.5).FontWeight(600).TextColor(c.Theme().Accent)
+		ui.Text(c, " · 网络路径质量分析").FontSize(12).TextColor(c.Theme().TextMuted)
+	}).SingleLine()
 }
 
 // statusText 标题栏状态文字：只在探测进行中显示（原生 Text，不加底色），
@@ -123,12 +128,12 @@ func footerSep(c *ui.Context) {
 }
 
 // updateStatusView 页脚更新入口：状态文字 + 可点击。有更新时点击弹确认框，
-// 否则重新检查。用原生 ButtonBase 承载点击与无障碍名称，外观与旁侧文字一致。
+// 否则重新检查；冷却期内点击只弹 toast 提示剩余秒数，状态文字本身不替换。
+// 用空 URL 的原生 Link 承载应用内操作。
 func (a *App) updateStatusView(c *ui.Context) {
-	txt := a.updateStatusText()
-	b := ui.ButtonBase(c).Label("检查更新").Shrink(0)
-	b.OnClick(a.onUpdateStatus)
-	b.Children(func() {
-		ui.Text(c, txt).FontSize(11).TextColor(a.updateStatusColor(c.Theme())).SingleLine()
-	})
+	link := ui.Link(c, a.updateStatusText(), "").FontSize(11).
+		TextColor(a.updateStatusColor(c.Theme()))
+	if link.Clicked() {
+		a.onUpdateStatus()
+	}
 }

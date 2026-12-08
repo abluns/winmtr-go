@@ -24,7 +24,7 @@ func main() {
 	}
 
 	a := winui.NewApp()
-	a.Logo = appLogo // 标题栏 LOGO（ICO 最大条目解码失败时为 nil，界面自动退化）
+	a.Logo = appLogo // 标题栏 LOGO（icon.png 解码失败时为 nil，界面自动退化）
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     winui.AppTitle,
@@ -49,7 +49,7 @@ func main() {
 		// 这里单独把最大化开回来：只放大、不拖拽改尺寸，保住无边框的观感。
 		win.SetMaximizable(true)
 		// 标题栏 LOGO 与任务栏图标；exe 文件图标由 rsrc_windows_amd64.syso 在
-		// 链接期写入 PE 资源节，无需运行时处理
+		// 链接期写入 PE 资源节，运行时只用嵌入的 icon.png
 		if err := win.SetIcon(iconPNG); err != nil {
 			fmt.Fprintln(os.Stderr, "设置窗口图标失败:", err)
 		}
