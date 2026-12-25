@@ -119,19 +119,19 @@ func TestMirrorFieldOnlyForGitHub(t *testing.T) {
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("CDN加速镜像：") {
+	if !tt.HasText("CDN加速地址：") {
 		t.Fatalf("GitHub 源应显示 CDN 加速镜像，texts: %v", tt.Texts())
 	}
 	if err := tt.Click("GitCode"); err != nil {
 		t.Fatal(err)
 	}
-	if tt.HasText("CDN加速镜像：") {
+	if tt.HasText("CDN加速地址：") {
 		t.Fatalf("GitCode 源不应显示 CDN 加速镜像，texts: %v", tt.Texts())
 	}
 	if err := tt.Click("GitHub"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("CDN加速镜像：") {
+	if !tt.HasText("CDN加速地址：") {
 		t.Fatalf("切回 GitHub 后应重新显示 CDN 加速镜像，texts: %v", tt.Texts())
 	}
 }
@@ -269,46 +269,52 @@ func writeConfig(t *testing.T, body string) {
 	}
 }
 
-func TestUpdateMirrorsLoadFromConfig(t *testing.T) {
-	t.Setenv("APPDATA", t.TempDir())
-	t.Setenv("Home", t.TempDir())
-	// 非 HTTPS 的项被忽略，其余按顺序保留。
-	writeConfig(t, `update_mirrors = "https://a.example/, http://bad.example, https://b.example/gh-proxy"`)
-
-	got := winui.NewApp().UpdateMirrors()
-	want := []string{"https://a.example/", "https://b.example/gh-proxy/"}
-	if len(got) != len(want) {
-		t.Fatalf("镜像 = %v，期望 %v", got, want)
+func TestUpdateMirrorLoadFromConfig(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"单个地址补斜杠", `update_mirror = "https://a.example/gh-proxy"`, "https://a.example/gh-proxy/"},
+		{"非法值回退默认", `update_mirror = "http://bad.example"`, params.DefaultMirror},
+		{"多地址回退默认", `update_mirror = "https://a.example/, https://b.example/"`, params.DefaultMirror},
 	}
-	for i := range got {
-		if got[i] != want[i] {
-			t.Errorf("镜像[%d] = %q，期望 %q", i, got[i], want[i])
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("APPDATA", t.TempDir())
+			t.Setenv("Home", t.TempDir())
+			writeConfig(t, c.body)
+			if got := winui.NewApp().UpdateMirror(); got != c.want {
+				t.Fatalf("镜像 = %q，期望 %q", got, c.want)
+			}
+		})
 	}
 }
 
-func TestUpdateMirrorsDefaultWhenUnset(t *testing.T) {
+func TestUpdateMirrorDefaultWhenUnset(t *testing.T) {
 	a := newTestApp(t)
-	if got := a.UpdateMirrors(); len(got) != len(params.DefaultMirrors()) {
-		t.Fatalf("未配置时应使用默认镜像，得到 %v", got)
+	if want := "https://gh-proxy.com/"; params.DefaultMirror != want {
+		t.Fatalf("默认镜像常量 = %q，期望 %q", params.DefaultMirror, want)
+	}
+	if got := a.UpdateMirror(); got != params.DefaultMirror {
+		t.Fatalf("未配置时应使用默认镜像，得到 %q", got)
 	}
 }
 
-func TestOptionsSaveKeepsUpdateMirrors(t *testing.T) {
+func TestOptionsSaveKeepsUpdateMirror(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 	if err := tt.Click("选项"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("CDN加速镜像：") {
-		t.Fatalf("选项对话框在 GitHub 源下应显示 CDN 加速镜像，texts: %v", tt.Texts())
+	if !tt.HasText("CDN加速地址：") {
+		t.Fatalf("选项对话框在 GitHub 源下应显示 CDN 加速地址，texts: %v", tt.Texts())
 	}
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	// 保存后镜像列表原样落盘，重启仍生效。
-	if got := winui.NewApp().UpdateMirrors(); len(got) != len(params.DefaultMirrors()) {
-		t.Fatalf("保存后镜像 = %v，期望默认列表", got)
+	if got := winui.NewApp().UpdateMirror(); got != params.DefaultMirror {
+		t.Fatalf("保存后镜像 = %q，期望默认镜像", got)
 	}
 }
 

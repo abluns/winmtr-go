@@ -4,6 +4,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,59 +53,115 @@ func TestSourcesAndNormalize(t *testing.T) {
 	}
 }
 
-func TestLatestFromSourceRequest(t *testing.T) {
-	cases := []struct {
-		source update.Source
-		path   string
-		query  string
-		accept string
-	}{
-		{update.SourceGitHub, "/repos/abluns/winmtr-go/releases/latest", "", "application/json"},
-		{update.SourceGitCode, "/repos/abluns/winmtr-go/releases/latest", "type=latest", "application/json"},
-	}
-	for _, c := range cases {
-		t.Run(string(c.source), func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != c.path {
-					t.Errorf("请求路径 = %q，期望 %q", r.URL.Path, c.path)
-				}
-				if r.URL.RawQuery != c.query {
-					t.Errorf("查询参数 = %q，期望 %q", r.URL.RawQuery, c.query)
-				}
-				if got := r.Header.Get("Accept"); got != c.accept {
-					t.Errorf("Accept = %q，期望 %q", got, c.accept)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(releaseJSON()))
-			}))
-			defer srv.Close()
-
-			rel, err := update.NewClient(nil).LatestFromSourceBase(context.Background(), c.source, srv.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			exe, err := rel.WindowsAsset()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, ok := exe.SHA256(); !ok || got != strings.Repeat("d", 64) {
-				t.Fatalf("digest 解析失败: %q, %v", got, ok)
-			}
-		})
-	}
-}
-
-func TestGitHubAuthHeader(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "secret-token")
+func TestLatestFromGitCodeAPI(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer secret-token" {
-			t.Errorf("Authorization = %q", got)
+		if r.URL.Path != "/repos/abluns/winmtr-go/releases/latest" {
+			t.Errorf("请求路径 = %q", r.URL.Path)
 		}
+		if r.URL.RawQuery != "type=latest" {
+			t.Errorf("查询参数 = %q，期望 type=latest", r.URL.RawQuery)
+		}
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("Accept = %q，期望 application/json", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(releaseJSON()))
 	}))
 	defer srv.Close()
 
-	if _, err := update.NewClient(nil).LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL); err != nil {
+	rel, err := update.NewClient("").LatestFromSourceBase(context.Background(), update.SourceGitCode, srv.URL)
+	if err != nil {
 		t.Fatal(err)
+	}
+	exe, err := rel.WindowsAsset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := exe.SHA256(); !ok || got != strings.Repeat("d", 64) {
+		t.Fatalf("digest 解析失败: %q, %v", got, ok)
+	}
+}
+
+func TestLatestFromGitHubRedirect(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.URL.Path != "/abluns/winmtr-go/releases/latest" {
+			t.Errorf("请求路径 = %q", r.URL.Path)
+		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("查询参数 = %q，期望为空", r.URL.RawQuery)
+		}
+		if got := r.Header.Get("Accept"); got != "text/html" {
+			t.Errorf("Accept = %q，期望 text/html", got)
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("不应发送 Authorization，实际 %q", got)
+		}
+		w.Header().Set("Location", srvURL(r)+"/abluns/winmtr-go/releases/tag/v0.2.7")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	rel, err := update.NewClient("").LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("请求次数 = %d，期望 1（不应跟随跳转）", hits)
+	}
+	if rel.TagName != "v0.2.7" {
+		t.Fatalf("tag = %q，期望 v0.2.7", rel.TagName)
+	}
+	if len(rel.Assets) != 2 {
+		t.Fatalf("附件数 = %d，期望 2", len(rel.Assets))
+	}
+	wantBase := srv.URL + "/abluns/winmtr-go/releases/download/v0.2.7/"
+	if rel.Assets[0].Name != "winmtr-go.exe" || rel.Assets[0].URL != wantBase+"winmtr-go.exe" {
+		t.Errorf("exe 附件 = %+v", rel.Assets[0])
+	}
+	if rel.Assets[1].Name != "winmtr-go.exe.sha256" || rel.Assets[1].URL != wantBase+"winmtr-go.exe.sha256" {
+		t.Errorf("校验附件 = %+v", rel.Assets[1])
+	}
+}
+
+func srvURL(r *http.Request) string {
+	return "http://" + r.Host
+}
+
+func TestLatestFromGitHubNoRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	_, err := update.NewClient("").LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL)
+	if !errors.Is(err, update.ErrNoRelease) {
+		t.Fatalf("无发行版应返回 ErrNoRelease，实际 %v", err)
+	}
+}
+
+func TestLatestFromGitHubBadRedirect(t *testing.T) {
+	cases := []struct {
+		name     string
+		location string
+		status   int
+	}{
+		{"镜像首页跳转", "/#https://github.com/abluns/winmtr-go/releases/latest", http.StatusFound},
+		{"缺少 Location", "", http.StatusFound},
+		{"非跳转状态", "", http.StatusOK},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if c.location != "" {
+					w.Header().Set("Location", c.location)
+				}
+				w.WriteHeader(c.status)
+			}))
+			defer srv.Close()
+			if _, err := update.NewClient("").LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL); err == nil {
+				t.Fatal("非法跳转应报错")
+			}
+		})
 	}
 }

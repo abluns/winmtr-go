@@ -121,7 +121,7 @@ func TestLatestFromSourceBaseLocalServer(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := update.NewClient(nil)
+	client := update.NewClient("")
 	rel, err := client.LatestFromSourceBase(context.Background(), update.SourceGitCode, srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestDownloadAndChecksum(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "winmtr-go.exe")
 	var lastDone, lastTotal int64
-	client := update.NewClient(nil)
+	client := update.NewClient("")
 	err := client.Download(context.Background(), srv.URL+"/winmtr-go.exe", dest, func(done, total int64) {
 		lastDone, lastTotal = done, total
 	})
@@ -187,32 +187,26 @@ func TestDownloadAndChecksum(t *testing.T) {
 	}
 }
 
-func TestParseMirrors(t *testing.T) {
+func TestParseMirror(t *testing.T) {
 	cases := []struct {
-		in      string
-		want    []string
-		dropped int
+		in    string
+		want  string
+		valid bool
 	}{
-		{"", nil, 0},
-		{"https://ghfast.top/", []string{"https://ghfast.top/"}, 0},
-		{"https://ghfast.top", []string{"https://ghfast.top/"}, 0},
-		{"https://a.example/ , https://b.example/gh-proxy", []string{"https://a.example/", "https://b.example/gh-proxy/"}, 0},
-		{"http://a.example/, https://b.example/", []string{"https://b.example/"}, 1},
-		{"not a url", nil, 3},
+		{"https://gh-proxy.com/", "https://gh-proxy.com/", true},
+		{"https://ghfast.top", "https://ghfast.top/", true},
+		{"  https://a.example/gh-proxy  ", "https://a.example/gh-proxy/", true},
+		{"", "", false},
+		{"   ", "", false},
+		{"http://a.example/", "", false},
+		{"not a url", "", false},
+		{"https://a.example/, https://b.example/", "", false},
+		{"https://a.example/ https://b.example/", "", false},
 	}
 	for _, c := range cases {
-		got, dropped := update.ParseMirrors(c.in)
-		if len(got) != len(c.want) {
-			t.Errorf("ParseMirrors(%q) = %v，期望 %v", c.in, got, c.want)
-			continue
-		}
-		for i := range got {
-			if got[i] != c.want[i] {
-				t.Errorf("ParseMirrors(%q)[%d] = %q，期望 %q", c.in, i, got[i], c.want[i])
-			}
-		}
-		if dropped != c.dropped {
-			t.Errorf("ParseMirrors(%q) 忽略 %d 项，期望 %d", c.in, dropped, c.dropped)
+		got, ok := update.ParseMirror(c.in)
+		if got != c.want || ok != c.valid {
+			t.Errorf("ParseMirror(%q) = %q, %v；期望 %q, %v", c.in, got, ok, c.want, c.valid)
 		}
 	}
 }

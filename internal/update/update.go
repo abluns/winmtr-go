@@ -44,14 +44,14 @@ const (
 	SourceGitCode Source = "gitcode"
 )
 
-// sourceSpec 描述一个来源的接口地址、查询参数与鉴权方式。
+// sourceSpec 描述一个来源的接口地址与查询参数。
 type sourceSpec struct {
-	name   string
-	base   string
-	latest string // owner、repo 的路径模板
-	query  string
-	accept string
-	token  string // 访问令牌所在的环境变量名，留空表示不需要
+	name           string
+	base           string
+	latest         string // owner、repo 的路径模板
+	query          string
+	accept         string
+	latestRedirect bool // 通过 releases/latest 的跳转获取 tag，不调用 REST API
 }
 
 // sourceSpecs 按界面展示顺序排列。
@@ -60,8 +60,8 @@ var sourceSpecs = []struct {
 	spec sourceSpec
 }{
 	{SourceGitHub, sourceSpec{
-		name: "GitHub", base: params.GitHubAPI,
-		latest: "/repos/%s/releases/latest", accept: "application/json", token: params.GitHubTokenEnv,
+		name: "GitHub", base: params.GitHubWeb,
+		latest: "/%s/releases/latest", accept: "text/html", latestRedirect: true,
 	}},
 	{SourceGitCode, sourceSpec{
 		name: "GitCode", base: params.GitCodeAPI,
@@ -108,35 +108,45 @@ func lookupSource(s Source) (sourceSpec, bool) {
 // GitHub 无响应时依次改走镜像。
 type Client struct {
 	api      *http.Client
+	redirect *http.Client
 	download *http.Client
 }
 
-// NewClient 返回更新客户端；mirrors 为空则只直连。
-func NewClient(mirrors []string) *Client {
+// NewClient 返回更新客户端；mirror 为空则只直连。
+func NewClient(mirror string) *Client {
+	var mirrors []string
+	if mirror != "" {
+		mirrors = []string{mirror}
+	}
 	transport := updatemirror.New(mirrors)
 	return &Client{
-		api:      &http.Client{Timeout: params.UpdateAPITimeout, Transport: transport},
+		api: &http.Client{Timeout: params.UpdateAPITimeout, Transport: transport},
+		redirect: &http.Client{
+			Timeout:   params.UpdateAPITimeout,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		download: &http.Client{Timeout: params.UpdateDownloadTimeout, Transport: transport},
 	}
 }
 
-// ParseMirrors 解析配置里的镜像列表：逗号、换行或空白分隔，每项必须是 HTTPS
-// 地址，末尾补上 "/"。返回有效列表与被忽略的项数；全部无效时列表为空（只直连）。
-func ParseMirrors(s string) (mirrors []string, dropped int) {
-	for _, field := range strings.FieldsFunc(s, func(r rune) bool {
-		return r == ',' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
-	}) {
-		u, err := url.Parse(field)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			dropped++
-			continue
-		}
-		if !strings.HasSuffix(field, "/") {
-			field += "/"
-		}
-		mirrors = append(mirrors, field)
+// ParseMirror 解析配置里的 CDN 加速地址：只能填一个 HTTPS 地址，末尾补上 "/"。
+// 空值、多个地址（含逗号或空白分隔）或非 HTTPS 地址返回 false。
+func ParseMirror(s string) (string, bool) {
+	value := strings.TrimSpace(s)
+	if value == "" || strings.ContainsAny(value, ", \t\r\n") {
+		return "", false
 	}
-	return mirrors, dropped
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", false
+	}
+	if !strings.HasSuffix(value, "/") {
+		value += "/"
+	}
+	return value, true
 }
 
 // Asset 是发行版里的一个附件。
@@ -195,10 +205,92 @@ func (c *Client) LatestFromSourceBase(ctx context.Context, s Source, base string
 
 func (c *Client) latestFrom(ctx context.Context, spec sourceSpec, base string) (*Release, error) {
 	u := strings.TrimRight(base, "/") + fmt.Sprintf(spec.latest, params.Repo)
+	if spec.latestRedirect {
+		return c.latestByRedirect(ctx, u, base)
+	}
 	if spec.query != "" {
 		u += "?" + spec.query
 	}
 	return c.fetchLatest(ctx, u, spec)
+}
+
+// latestByRedirect 从 GitHub Releases 页面的 releases/latest 跳转获取最新 tag，
+// 再按固定的附件命名拼出 exe 与校验文件地址，避免受 REST API 限流影响。
+func (c *Client) latestByRedirect(ctx context.Context, latestURL, base string) (*Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", params.UserAgent)
+
+	resp, err := c.redirect.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("请求发行版信息失败：%w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNoRelease
+	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := strings.TrimSpace(string(body))
+		if msg != "" {
+			return nil, fmt.Errorf("请求发行版信息失败：HTTP %s（%s）", resp.Status, msg)
+		}
+		return nil, fmt.Errorf("请求发行版信息失败：HTTP %s", resp.Status)
+	}
+
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return nil, fmt.Errorf("获取最新版本失败：跳转响应缺少 Location")
+	}
+	baseURL, err := url.Parse(latestURL)
+	if err != nil {
+		return nil, fmt.Errorf("获取最新版本失败：%w", err)
+	}
+	ref, err := url.Parse(loc)
+	if err != nil {
+		return nil, fmt.Errorf("获取最新版本失败：跳转地址无效：%w", err)
+	}
+	tag := releaseTagFromPath(baseURL.ResolveReference(ref).Path)
+	if tag == "" {
+		return nil, fmt.Errorf("获取最新版本失败：无法从跳转地址解析版本号")
+	}
+
+	downloadBase := strings.TrimRight(base, "/") + "/" + params.Repo +
+		"/releases/download/" + url.PathEscape(tag) + "/"
+	const exeName = "winmtr-go.exe"
+	return &Release{
+		TagName: tag,
+		Name:    strings.TrimPrefix(tag, "v"),
+		Assets: []Asset{
+			{Name: exeName, URL: downloadBase + exeName},
+			{Name: exeName + ".sha256", URL: downloadBase + exeName + ".sha256"},
+		},
+	}, nil
+}
+
+// releaseTagFromPath 从 /releases/tag/<tag> 路径中取出 tag。
+func releaseTagFromPath(path string) string {
+	const marker = "/releases/tag/"
+	i := strings.Index(path, marker)
+	if i < 0 {
+		return ""
+	}
+	raw := strings.TrimPrefix(path[i+len(marker):], "/")
+	if j := strings.IndexByte(raw, '/'); j >= 0 {
+		raw = raw[:j]
+	}
+	tag, err := url.PathUnescape(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(tag)
 }
 
 // fetchLatest 请求发行版接口并解析结果。
@@ -213,11 +305,6 @@ func (c *Client) fetchLatest(ctx context.Context, u string, spec sourceSpec) (*R
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", params.UserAgent)
-	if spec.token != "" {
-		if token := strings.TrimSpace(os.Getenv(spec.token)); token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-	}
 
 	resp, err := c.api.Do(req)
 	if err != nil {
@@ -229,9 +316,6 @@ func (c *Client) fetchLatest(ctx context.Context, u string, spec sourceSpec) (*R
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		msg := strings.TrimSpace(string(body))
 		if resp.StatusCode == http.StatusUnauthorized {
-			if spec.token != "" {
-				return nil, fmt.Errorf("%w：请设置环境变量 %s", ErrSourceAuth, spec.token)
-			}
 			return nil, ErrSourceAuth
 		}
 		if resp.StatusCode == http.StatusNotFound ||

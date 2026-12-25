@@ -54,10 +54,10 @@ type App struct {
 
 	// updateSource 是检查更新使用的来源（选项对话框配置，随选项落盘 config.toml）。
 	updateSource update.Source
-	// updateMirrors 是更新镜像前缀，按顺序尝试（config.toml 的 update_mirrors）；
-	// 没有这一项时用 params.DefaultMirrors()。
-	updateMirrors []string
-	// updates 查询发行版与下载更新文件的客户端，按 updateMirrors 走镜像回退。
+	// updateMirror 是更新用的单个 CDN 加速地址（config.toml 的 update_mirror）；
+	// 没有这一项或无效时用 params.DefaultMirror。
+	updateMirror string
+	// updates 查询发行版与下载更新文件的客户端，按 updateMirror 走镜像回退。
 	updates *update.Client
 
 	Logo *mygoui.Bitmap // 标题栏 LOGO 位图，由 main 注入；nil 时界面退化为纯文字
@@ -103,8 +103,8 @@ type App struct {
 	optResolve bool    // 解析名称
 	// optUpdateSource 是更新源分段控件的选中索引，保存时换算成 update.Source。
 	optUpdateSource int
-	// optMirrors 是更新镜像输入框（逗号分隔的 HTTPS 地址），保存时解析。
-	optMirrors string
+	// optMirror 是 CDN 加速地址输入框，保存时解析。
+	optMirror string
 
 	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 toast 弹出，
 	// 显隐与淡入淡出由 MyGo 托管
@@ -116,12 +116,12 @@ type App struct {
 
 // NewApp 构造界面状态：探测引擎与配置加载。
 func NewApp() *App {
-	a := &App{eng: engine.NewEngine(), updateMirrors: params.DefaultMirrors(), histIdx: -1}
+	a := &App{eng: engine.NewEngine(), updateMirror: params.DefaultMirror, histIdx: -1}
 	a.cfgPath, _ = config.Path() // 解析失败则不读写盘，选项维持默认
 	a.histPath, _ = config.QueryListPath()
 	a.hist = config.ReadQueryList(a.histPath, params.MaxQueryHistory)
 	a.loadConfig()
-	a.updates = update.NewClient(a.updateMirrors)
+	a.updates = update.NewClient(a.updateMirror)
 	return a
 }
 
@@ -152,8 +152,8 @@ func (a *App) Refresh() {
 // Engine 返回探测引擎（测试注入回包样本用）。
 func (a *App) Engine() *engine.Engine { return a.eng }
 
-// UpdateMirrors 返回当前生效的更新镜像列表（测试用）。
-func (a *App) UpdateMirrors() []string { return a.updateMirrors }
+// UpdateMirror 返回当前生效的 CDN 加速地址（测试用）。
+func (a *App) UpdateMirror() string { return a.updateMirror }
 
 // UpdateSource 返回当前更新源（测试与离屏快照用）。
 func (a *App) UpdateSource() update.Source { return a.updateSource }
@@ -465,7 +465,7 @@ func (a *App) openOptions() {
 	a.optResolve = c.Resolve
 	a.optKey = a.geoKey
 	a.optUpdateSource = updateSourceIndex(a.updateSource)
-	a.optMirrors = strings.Join(a.updateMirrors, ",")
+	a.optMirror = a.updateMirror
 	a.optsOpen = true
 }
 
@@ -493,19 +493,20 @@ func (a *App) applyOptions() {
 		a.updateSource = src
 		a.resetUpdateCheck()
 	}
-	// 更新镜像：无效项（非 HTTPS）被忽略并提示；列表变了就重建更新客户端。
-	mirrors, dropped := update.ParseMirrors(a.optMirrors)
-	if !slices.Equal(mirrors, a.updateMirrors) {
-		a.updateMirrors = mirrors
-		a.updates = update.NewClient(mirrors)
+	// CDN 加速地址：留空用默认镜像，非法时回退默认镜像并提示；变了就重建更新客户端。
+	mirror, invalid := resolveMirror(a.optMirror)
+	if mirror != a.updateMirror {
+		a.updateMirror = mirror
+		a.updates = update.NewClient(mirror)
 	}
+	a.optMirror = mirror
 	a.optsOpen = false
 	if err := a.saveConfig(c); err != nil {
 		a.show("选项已保存，但写入配置失败：" + err.Error())
 		return
 	}
-	if dropped > 0 {
-		a.show(fmt.Sprintf("选项已保存，已忽略 %d 个无效的镜像地址（须为 HTTPS）", dropped))
+	if invalid {
+		a.show("选项已保存，CDN 加速地址须为单个 HTTPS 地址，已使用默认镜像")
 		return
 	}
 	a.show("选项已保存")
@@ -537,10 +538,23 @@ func (a *App) loadConfig() {
 	a.latestSource = a.updateSource
 	a.installedRelease = strings.TrimSpace(kv["installed_release"])
 	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
-	// 写了这一项就按它解析（无效项被忽略，写空则只直连）；没写才用默认镜像。
-	if v, ok := kv["update_mirrors"]; ok {
-		a.updateMirrors, _ = update.ParseMirrors(v)
+	// 只读取 update_mirror；留空或非法时用默认镜像。
+	if v, ok := kv["update_mirror"]; ok {
+		a.updateMirror, _ = resolveMirror(v)
 	}
+}
+
+// resolveMirror 解析界面或配置中的 CDN 加速地址：留空或非法时回退默认镜像。
+// 第二个返回值表示是否因非法输入发生了回退（留空不算）。
+func resolveMirror(raw string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return params.DefaultMirror, false
+	}
+	mirror, ok := update.ParseMirror(raw)
+	if !ok {
+		return params.DefaultMirror, true
+	}
+	return mirror, false
 }
 
 // saveConfig 保存选项时全量落盘。cfgPath 为空（解析失败或离屏测试环境）时跳过。
@@ -561,7 +575,7 @@ func (a *App) saveConfig(c engine.Config) error {
 		"resolve":              resolve,
 		"geo_key":              a.geoKey,
 		"update_source":        string(a.updateSource),
-		"update_mirrors":       strings.Join(a.updateMirrors, ","),
+		"update_mirror":        a.updateMirror,
 		"installed_release":    a.installedRelease,
 		"installed_release_at": a.installedReleaseAt,
 	})

@@ -3,18 +3,18 @@
 
 用法：
     python build.py                # 版本号取自 internal/params/params.go 的 AppVersion
-    python build.py 0.2.7          # 指定版本号（写入 exe 与校验文件）
+    python build.py 0.2.8          # 指定版本号（写入 exe 与校验文件）
     python build.py --fix          # 先自动 gofmt/goimports 再构建
     python build.py --skip-tests   # 跳过单元测试，赶时间时用
     python build.py --check        # 只跑到检查与测试，不产出二进制
 
 流程：
-    1 环境检查         Go 工具链；结束正在运行的旧程序并确认产物可写
+    1 环境检查         Go 工具链、源文件与 rsrc 资源工具；结束旧程序并确认产物可写
     2 依赖完整性       go mod download 与 go mod verify
     3 代码格式         gofmt 检查（--fix 时改写），可选 goimports
     4 静态检查         go vet，装了 staticcheck 也一并跑
     5 单元测试         go test ./...
-    6 构建与校验       版本注入编译 exe，生成 SHA256 校验文件
+    6 构建与校验       生成图标资源、注入版本编译 exe，生成 SHA256 校验文件
 
 只在 Windows 上构建：产物固定为 bin/winmtr-go.exe（GUI 子系统）。
 退出码：0 成功，1 失败。交互式终端才等待回车，CI 或脚本调用不会卡住。
@@ -25,13 +25,19 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BIN_DIR = ROOT / "bin"
+ICON_PNG = ROOT / "assets" / "icon.png"
+SYSO = ROOT / "rsrc_windows_amd64.syso"
+ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 APP_NAME = "winmtr-go"  # 产物全小写，输出到 bin/
 BINARY = APP_NAME + ".exe"
@@ -44,7 +50,7 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 APP_VERSION_RE = re.compile(r'var\s+AppVersion\s*=\s*"([^"]*)"')
 
 # 从 internal/params/params.go 读取默认版本，避免版本号散落在两个地方。
-DEFAULT_VERSION = "0.2.7"
+DEFAULT_VERSION = "0.2.8"
 
 STEP_TOTAL = 6
 
@@ -119,6 +125,14 @@ def parse_args(argv):
     return version, options
 
 
+def build_env():
+    """统一构建环境：清掉外部 GOOS/GOARCH/CGO_ENABLED，保证产出本机可直接运行的程序。"""
+    env = os.environ.copy()
+    for key in ("GOOS", "GOARCH", "CGO_ENABLED"):
+        env.pop(key, None)
+    return env
+
+
 def read_default_version():
     """从 internal/params/params.go 的 AppVersion 取得默认版本，读不到时退回内置值。"""
     try:
@@ -134,7 +148,27 @@ def go_sources():
     return sorted(ROOT.glob("*.go")) + sorted(ROOT.glob("internal/**/*.go")) + sorted(ROOT.glob("tests/*.go"))
 
 
-def detect_environment():
+def find_rsrc(go, env):
+    """定位 rsrc.exe：优先 PATH，其次 GOPATH/bin 与 ~/go/bin。"""
+    found = shutil.which("rsrc")
+    if found:
+        return found
+    candidates = []
+    result = run([go, "env", "GOPATH"], env=env, capture=True)
+    if result.returncode == 0:
+        for entry in (result.stdout or "").strip().splitlines():
+            if entry.strip():
+                candidates.append(Path(entry.strip()) / "bin")
+    candidates.append(Path.home() / "go" / "bin")
+    name = "rsrc.exe" if os.name == "nt" else "rsrc"
+    for folder in candidates:
+        candidate = folder / name
+        if candidate.exists():
+            return str(candidate)
+    fail("找不到 rsrc，先跑 go install github.com/akavel/rsrc@latest 安装")
+
+
+def detect_environment(env, check_mode=False):
     step(1, "环境检查")
     go = shutil.which("go")
     if not go:
@@ -154,9 +188,17 @@ def detect_environment():
         fail("未找到 Go 源文件，确认在项目根目录运行")
     info(f"  源文件  : {len(sources)} 个")
 
-    release_binary(BIN_DIR / BINARY)
+    rsrc = None
+    if check_mode:
+        info("  --check 模式：跳过图标、rsrc 检查与产物占用处理")
+    else:
+        if not ICON_PNG.exists():
+            fail(f"缺少图标文件：{ICON_PNG}")
+        rsrc = find_rsrc(go, env)
+        info(f"  rsrc    : {rsrc}")
+        release_binary(BIN_DIR / BINARY)
     info()
-    return go, sources
+    return go, sources, rsrc
 
 
 def ensure_dependencies(go):
@@ -274,28 +316,177 @@ def release_binary(path):
         fail(f"无法访问 {path.name}：{exc}")
 
 
-def build(go, version):
+def png_chunk(kind, data):
+    """构造一个 PNG 数据块。"""
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def encode_png(width, height, pixels):
+    """把 RGBA 像素编码成 PNG。"""
+    raw = b"".join(b"\x00" + pixels[y * width * 4:(y + 1) * width * 4] for y in range(height))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", zlib.compress(raw, 9))
+        + png_chunk(b"IEND", b"")
+    )
+
+
+def decode_rgba_png(data):
+    """解码 8 位非交错 RGBA PNG，返回 (宽, 高, 逐行像素)。"""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("图标不是 PNG 文件")
+    pos = 8
+    idat = bytearray()
+    width = height = 0
+    while pos < len(data):
+        size = struct.unpack_from(">I", data, pos)[0]
+        kind = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + size]
+        pos += 12 + size
+        if kind == b"IHDR":
+            width, height, depth, color, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
+            if (depth, color, comp, filt, interlace) != (8, 6, 0, 0, 0):
+                raise ValueError("图标必须是 8 位非交错 RGBA PNG")
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    raw = zlib.decompress(bytes(idat))
+    stride = width * 4
+    rows = []
+    prev = bytearray(stride)
+    p = 0
+    for _ in range(height):
+        filt = raw[p]
+        p += 1
+        line = bytearray(raw[p:p + stride])
+        p += stride
+        for i in range(stride):
+            a = line[i - 4] if i >= 4 else 0
+            b = prev[i]
+            c = prev[i - 4] if i >= 4 else 0
+            if filt == 1:
+                line[i] = (line[i] + a) & 0xFF
+            elif filt == 2:
+                line[i] = (line[i] + b) & 0xFF
+            elif filt == 3:
+                line[i] = (line[i] + ((a + b) >> 1)) & 0xFF
+            elif filt == 4:
+                q = a + b - c
+                pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+            elif filt != 0:
+                raise ValueError(f"不支持的 PNG 行过滤器：{filt}")
+        rows.append(bytes(line))
+        prev = line
+    return width, height, rows
+
+
+def resize_rgba(rows, width, height, size):
+    """用预乘 alpha 的区域平均缩放图标，避免透明边缘发黑。"""
+    out = bytearray()
+    for y in range(size):
+        y0 = y * height // size
+        y1 = max(y0 + 1, (y + 1) * height // size)
+        for x in range(size):
+            x0 = x * width // size
+            x1 = max(x0 + 1, (x + 1) * width // size)
+            r = g = b = a = n = 0
+            for yy in range(y0, y1):
+                row = rows[yy]
+                for xx in range(x0, x1):
+                    i = xx * 4
+                    alpha = row[i + 3]
+                    r += row[i] * alpha
+                    g += row[i + 1] * alpha
+                    b += row[i + 2] * alpha
+                    a += alpha
+                    n += 1
+            if a == 0:
+                out.extend(b"\x00\x00\x00\x00")
+            else:
+                out.extend((r // a, g // a, b // a, a // n))
+    return bytes(out)
+
+
+def png_to_ico(data):
+    """把 assets/icon.png 转成多尺寸 PNG 载荷的 ICO 图标资源。"""
+    width, height, rows = decode_rgba_png(data)
+    images = [encode_png(size, size, resize_rgba(rows, width, height, size)) for size in ICON_SIZES]
+    out = bytearray(struct.pack("<HHH", 0, 1, len(images)))
+    offset = 6 + 16 * len(images)
+    for size, png in zip(ICON_SIZES, images):
+        dim = size % 256  # 256 在 ICO 目录里记为 0
+        out.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png), offset))
+        offset += len(png)
+    for png in images:
+        out.extend(png)
+    return bytes(out)
+
+
+def set_group_icon_id(syso_path):
+    """把 COFF 资源里的 RT_GROUP_ICON ID 改为 1，供系统与 MyGo 按 ID 1 加载图标。"""
+    data = bytearray(syso_path.read_bytes())
+    nsections = struct.unpack_from("<H", data, 2)[0]
+    opt_size = struct.unpack_from("<H", data, 16)[0]
+    raw = size = None
+    for i in range(nsections):
+        off = 20 + opt_size + i * 40
+        if data[off:off + 8].rstrip(b"\0") == b".rsrc":
+            size = struct.unpack_from("<I", data, off + 16)[0]
+            raw = struct.unpack_from("<I", data, off + 20)[0]
+            break
+    if raw is None or size is None:
+        raise ValueError("rsrc 生成的资源文件缺少 .rsrc 段")
+
+    def entries(rel):
+        at = raw + (rel & 0x7FFFFFFF)
+        count = sum(struct.unpack_from("<HH", data, at + 12))
+        return [(struct.unpack_from("<II", data, at + 16 + 8 * j), at + 16 + 8 * j) for j in range(count)]
+
+    for (type_id, group_off), _ in entries(0):
+        if type_id != 14:  # RT_GROUP_ICON
+            continue
+        for _, id_field in entries(group_off):
+            struct.pack_into("<I", data, id_field, 1)
+        syso_path.write_bytes(data)
+        return
+    raise ValueError("rsrc 生成的资源文件缺少 RT_GROUP_ICON")
+
+
+def build(go, rsrc, version, env):
     step(6, "构建与校验")
     BIN_DIR.mkdir(parents=True, exist_ok=True)
     target = BIN_DIR / BINARY
 
-    env = os.environ.copy()
-    # 清掉外部 GOOS/GOARCH/CGO_ENABLED，保证产出本机可直接运行的程序。
-    for key in ("GOOS", "GOARCH", "CGO_ENABLED"):
-        env.pop(key, None)
+    # 生成图标资源并链接进 exe：.syso 必须放在 main 包目录里，go build 才会自动链接。
+    with tempfile.TemporaryDirectory() as tmp:
+        ico = Path(tmp) / "icon.ico"
+        ico.write_bytes(png_to_ico(ICON_PNG.read_bytes()))
+        resources = [
+            rsrc,
+            f"-ico={ico}",
+            "-arch=amd64",
+            f"-o={SYSO}",
+        ]
+        try:
+            if run(resources, env=env).returncode != 0:
+                fail("rsrc 生成资源失败")
+            set_group_icon_id(SYSO)
 
-    # -H=windowsgui：GUI 子系统，否则 exe 会弹出黑色控制台窗口。
-    ldflags = f"-H windowsgui -s -w -X {VERSION_PKG}.AppVersion={version}"
-    info(f"  go build -trimpath -ldflags=\"{ldflags}\"")
-    if run([go, "build", "-trimpath", f"-ldflags={ldflags}", "-o", target, "."], env=env).returncode != 0:
-        fail("编译失败")
+            # -H=windowsgui：GUI 子系统，否则 exe 会弹出黑色控制台窗口。
+            ldflags = f"-H windowsgui -s -w -X {VERSION_PKG}.AppVersion={version}"
+            info(f"  go build -trimpath -ldflags=\"{ldflags}\"")
+            if run([go, "build", "-trimpath", f"-ldflags={ldflags}", "-o", target, "."], env=env).returncode != 0:
+                fail("编译失败")
+        finally:
+            SYSO.unlink(missing_ok=True)
+
     if not target.exists():
         fail("编译报告成功但未找到产物")
-
-    # 图标资源检查：rsrc_windows_amd64.syso 缺失只是没图标，不算失败。
-    syso = ROOT / "rsrc_windows_amd64.syso"
-    if not syso.exists():
-        info("  警告：rsrc_windows_amd64.syso 缺失，exe 将没有文件图标")
 
     # 自动更新 SHA256 校验文件，与发行版附件一一对应。
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -327,7 +518,8 @@ def main():
     info("=" * 56)
     info()
 
-    go, sources = detect_environment()
+    env = build_env()
+    go, sources, rsrc = detect_environment(env, options["check"])
     ensure_dependencies(go)
     check_format(sources, options["fix"])
     static_checks(go)
@@ -336,7 +528,7 @@ def main():
         info("--check 模式：检查与测试已通过，跳过编译。")
         pause_before_exit()
         return
-    build(go, version)
+    build(go, rsrc, version, env)
 
     info("全部步骤完成。")
     pause_before_exit()
@@ -345,6 +537,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ValueError as exc:
+        fail(str(exc))
     except KeyboardInterrupt:
         info()
         info("已取消构建。")

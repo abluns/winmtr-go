@@ -76,11 +76,11 @@ func (a *App) optionsBody(c *ui.Context) {
 		ui.Field(c, "更新源：", func() {
 			ui.Segmented(c, &a.optUpdateSource, "GitHub", "GitCode").AlignSelf(ui.Start)
 		})
-		// CDN 加速镜像只服务 GitHub（选中 GitCode 时不显示）：直连 GitHub 超时后
-		// 按顺序改走这些地址；留空则只直连。
+		// CDN 加速地址只服务 GitHub（选中 GitCode 时不显示）：直连 GitHub 超时后
+		// 改走该地址；留空则使用默认镜像。
 		if updateSourceAt(a.optUpdateSource) == update.SourceGitHub {
-			ui.Field(c, "CDN加速镜像：", func() {
-				ui.TextInput(c, &a.optMirrors).Placeholder("逗号分隔的 HTTPS 地址，留空则只直连")
+			ui.Field(c, "CDN加速地址：", func() {
+				ui.TextInput(c, &a.optMirror).Placeholder("https://gh-proxy.com/（留空使用默认镜像）")
 			})
 		}
 	}).PaddingY(14)

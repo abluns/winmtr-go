@@ -4,7 +4,6 @@
 package params
 
 import (
-	"slices"
 	"strings"
 	"time"
 )
@@ -33,7 +32,7 @@ const (
 
 // AppVersion 当前版本号；发布构建经
 // -X github.com/abluns/winmtr-go/internal/params.AppVersion 注入。
-var AppVersion = "0.2.7"
+var AppVersion = "0.2.8"
 
 // 探测引擎：取值范围与默认值。选项对话框校验、配置文件回填、引擎收敛三处共用
 // 同一组边界，避免调上限时漏改一处导致「能存不能读」。
@@ -62,9 +61,8 @@ const (
 	Repo      = "abluns/winmtr-go" // 发行版仓库
 	UserAgent = "winmtr-go-updater/1.0"
 
-	GitHubAPI      = "https://api.github.com"
-	GitCodeAPI     = "https://api.gitcode.com/api/v5"
-	GitHubTokenEnv = "GITHUB_TOKEN" // 访问令牌所在的环境变量，留空表示不需要
+	GitHubWeb  = "https://github.com"
+	GitCodeAPI = "https://api.gitcode.com/api/v5"
 
 	// UpdateCheckCooldown 两次手动检查更新的最小间隔，防止连点或脚本频繁请求
 	// 触发接口限流（429）。
@@ -82,12 +80,8 @@ const (
 	MirrorTimeout = 5 * time.Second
 )
 
-// defaultMirrors 是配置里没有写镜像时使用的镜像前缀，按顺序尝试。
-// ghfast.top 下载快但不代理 api.github.com（返回 403），查发行版要靠第二个。
-var defaultMirrors = []string{"https://ghfast.top/", "https://gh-proxy.com/"}
-
-// DefaultMirrors 返回默认镜像列表的副本：调用方可以随意改写自己那一份。
-func DefaultMirrors() []string { return slices.Clone(defaultMirrors) }
+// DefaultMirror 是配置里没有写 CDN 加速地址时使用的默认镜像。
+const DefaultMirror = "https://gh-proxy.com/"
 
 // githubHostSuffixes 是属于 GitHub 的主机后缀。
 var githubHostSuffixes = []string{"github.com", "githubusercontent.com"}
