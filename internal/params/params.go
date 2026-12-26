@@ -30,10 +30,6 @@ const (
 	MaxQueryHistory = 10
 )
 
-// AppVersion 当前版本号；发布构建由 build.py 读取 mygo.json 后经
-// -X github.com/abluns/winmtr-go/internal/params.AppVersion 注入。
-var AppVersion = "0.2.9"
-
 // 探测引擎：取值范围与默认值。选项对话框校验、配置文件回填、引擎收敛三处共用
 // 同一组边界，避免调上限时漏改一处导致「能存不能读」。
 const (

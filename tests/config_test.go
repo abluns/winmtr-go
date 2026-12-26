@@ -14,22 +14,24 @@ import (
 
 func TestConfigRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	in := map[string]string{
-		"interval":      "0.15",
-		"size":          "128",
-		"max_rows":      "20",
-		"resolve":       "1",
-		"geo_key":       "sk_geo_test",
-		"update_source": "gitcode",
+	in := config.Settings{
+		Interval:     "0.15",
+		Size:         "128",
+		MaxRows:      "20",
+		Resolve:      "1",
+		GeoKey:       "sk_geo_test",
+		UpdateSource: "gitcode",
 	}
-	if err := config.Write(path, in); err != nil {
-		t.Fatalf("Write: %v", err)
+	if err := config.SaveSettings(path, in); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
 	}
-	out := config.Read(path)
-	for k, want := range in {
-		if got := out[k]; got != want {
-			t.Errorf("key %q = %q, want %q", k, got, want)
-		}
+	out, err := config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if out.Interval != in.Interval || out.Size != in.Size || out.MaxRows != in.MaxRows ||
+		out.Resolve != in.Resolve || out.GeoKey != in.GeoKey || out.UpdateSource != in.UpdateSource {
+		t.Errorf("round trip = %+v, want %+v", out, in)
 	}
 	// 数值键写成 TOML 原生类型，字符串键带引号
 	b, _ := os.ReadFile(path)
@@ -42,12 +44,12 @@ func TestConfigRoundTrip(t *testing.T) {
 		}
 	}
 	// 键按字典序输出，重复生成文件内容稳定
-	if err := config.Write(path, in); err != nil {
-		t.Fatalf("Write again: %v", err)
+	if err := config.SaveSettings(path, in); err != nil {
+		t.Fatalf("SaveSettings again: %v", err)
 	}
 	b2, _ := os.ReadFile(path)
 	if string(b) != string(b2) {
-		t.Error("repeated Write produced different bytes")
+		t.Error("repeated SaveSettings produced different bytes")
 	}
 }
 
@@ -57,41 +59,77 @@ func TestConfigNativeTOMLTypes(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	kv := config.Read(path)
-	if kv["interval"] != "0.2" || kv["resolve"] != "1" || kv["geo_key"] != "sk_x" {
-		t.Errorf("unexpected kv: %v", kv)
+	settings, err := config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if settings.Interval != "0.2" || settings.Resolve != "1" || settings.GeoKey != "sk_x" {
+		t.Errorf("unexpected settings: %+v", settings)
 	}
 }
 
 func TestConfigMissingFile(t *testing.T) {
-	kv := config.Read(filepath.Join(t.TempDir(), "missing.toml"))
-	if len(kv) != 0 {
-		t.Errorf("missing file should return empty map, got %v", kv)
+	settings, err := config.LoadSettings(filepath.Join(t.TempDir(), "missing.toml"))
+	if err != nil {
+		t.Fatalf("missing file should return zero settings without error, got %v", err)
+	}
+	if settings.Interval != "" || settings.Size != "" || settings.GeoKey != "" || settings.UpdateMirror != "" {
+		t.Errorf("missing file should return zero settings, got %+v", settings)
+	}
+}
+
+// TestConfigCorruptFileIsNotOverwritten 解析失败时返回错误，UpdateSettings 不覆盖原文件。
+func TestConfigCorruptFileIsNotOverwritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	bad := "interval = [broken\n"
+	if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadSettings(path); err == nil {
+		t.Fatal("LoadSettings should report parse error")
+	}
+	if err := config.UpdateSettings(path, func(s *config.Settings) { s.Interval = "2" }); err == nil {
+		t.Fatal("UpdateSettings should report parse error")
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != bad {
+		t.Errorf("损坏配置被改写：%q", b)
+	}
+}
+
+// TestConfigKeepsUnknownKeys 手工添加的未知键保存后仍在。
+func TestConfigKeepsUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("interval = 1\ncustom_key = \"keep\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.UpdateSettings(path, func(s *config.Settings) { s.Size = "128" }); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), `custom_key = "keep"`) {
+		t.Errorf("未知键丢失：\n%s", b)
 	}
 }
 
 func TestUpdateInstalledReleaseKeepsOtherKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := config.Write(path, map[string]string{
-		"interval":      "1",
-		"update_source": "github",
+	if err := config.SaveSettings(path, config.Settings{
+		Interval:     "1",
+		UpdateSource: "github",
 	}); err != nil {
-		t.Fatalf("Write: %v", err)
+		t.Fatalf("SaveSettings: %v", err)
 	}
 	if err := config.UpdateInstalledRelease(path, "v0.3.0", "2026-12-26T10:00:00Z"); err != nil {
 		t.Fatalf("UpdateInstalledRelease: %v", err)
 	}
-	kv := config.Read(path)
-	want := map[string]string{
-		"interval":             "1",
-		"update_source":        "github",
-		"installed_release":    "v0.3.0",
-		"installed_release_at": "2026-12-26T10:00:00Z",
+	settings, err := config.LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
 	}
-	for k, v := range want {
-		if kv[k] != v {
-			t.Errorf("key %q = %q, want %q", k, kv[k], v)
-		}
+	if settings.Interval != "1" || settings.UpdateSource != "github" ||
+		settings.InstalledRelease != "v0.3.0" || settings.InstalledReleaseAt != "2026-12-26T10:00:00Z" {
+		t.Errorf("unexpected settings: %+v", settings)
 	}
 }
 
@@ -99,15 +137,16 @@ func TestUpdateInstalledReleaseKeepsOtherKeys(t *testing.T) {
 func TestConfigWriteLeavesNoTempFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
-	if err := config.Write(path, map[string]string{"interval": "1", "size": "64"}); err != nil {
-		t.Fatalf("Write: %v", err)
+	if err := config.SaveSettings(path, config.Settings{Interval: "1", Size: "64"}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
 	}
 	// 覆盖已有的配置也必须原子替换，不能写一半
-	if err := config.Write(path, map[string]string{"interval": "2", "size": "128"}); err != nil {
-		t.Fatalf("Write again: %v", err)
+	if err := config.SaveSettings(path, config.Settings{Interval: "2", Size: "128"}); err != nil {
+		t.Fatalf("SaveSettings again: %v", err)
 	}
-	if got := config.Read(path)["interval"]; got != "2" {
-		t.Errorf("interval = %q, want 2", got)
+	settings, _ := config.LoadSettings(path)
+	if settings.Interval != "2" {
+		t.Errorf("interval = %q, want 2", settings.Interval)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -127,8 +166,8 @@ func TestConfigWriteLeavesNoTempFile(t *testing.T) {
 func TestConfigWriteRetriesTransientFailure(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
-	if err := config.Write(path, map[string]string{"interval": "1"}); err != nil {
-		t.Fatalf("Write: %v", err)
+	if err := config.SaveSettings(path, config.Settings{Interval: "1"}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
 	}
 	if err := os.Chmod(path, 0o444); err != nil {
 		t.Fatal(err)
@@ -140,11 +179,11 @@ func TestConfigWriteRetriesTransientFailure(t *testing.T) {
 		_ = os.Chmod(path, 0o644)
 	}()
 
-	if err := config.Write(path, map[string]string{"interval": "3"}); err != nil {
+	if err := config.SaveSettings(path, config.Settings{Interval: "3"}); err != nil {
 		t.Fatalf("瞬时拒绝后应重试成功，实际：%v", err)
 	}
-	if got := config.Read(path)["interval"]; got != "3" {
-		t.Errorf("interval = %q, want 3", got)
+	if settings, _ := config.LoadSettings(path); settings.Interval != "3" {
+		t.Errorf("interval = %q, want 3", settings.Interval)
 	}
 }
 
@@ -154,9 +193,9 @@ func TestConfigWriteRetriesTransientFailure(t *testing.T) {
 func TestConfigWriteFailureKeepsOldContent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
-	old := map[string]string{"interval": "1.5", "geo_key": "sk_old"}
-	if err := config.Write(path, old); err != nil {
-		t.Fatalf("Write: %v", err)
+	old := config.Settings{Interval: "1.5", GeoKey: "sk_old"}
+	if err := config.SaveSettings(path, old); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
 	}
 	if err := os.Chmod(path, 0o444); err != nil {
 		t.Fatal(err)
@@ -164,12 +203,12 @@ func TestConfigWriteFailureKeepsOldContent(t *testing.T) {
 	// 复位只读，保证 TempDir 清理与后续读取都不受影响
 	defer os.Chmod(path, 0o644)
 
-	if err := config.Write(path, map[string]string{"interval": "9"}); err == nil {
+	if err := config.SaveSettings(path, config.Settings{Interval: "9"}); err == nil {
 		t.Fatal("写入只读目标应返回错误")
 	}
-	out := config.Read(path)
-	if out["interval"] != old["interval"] || out["geo_key"] != old["geo_key"] {
-		t.Errorf("失败后旧配置被破坏：%v", out)
+	out, _ := config.LoadSettings(path)
+	if out.Interval != old.Interval || out.GeoKey != old.GeoKey {
+		t.Errorf("失败后旧配置被破坏：%+v", out)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -222,5 +261,80 @@ func TestQueryListRoundTrip(t *testing.T) {
 	}
 	if got := config.ReadQueryList("", 10); got != nil {
 		t.Errorf("空路径读取应返回 nil，得到 %v", got)
+	}
+}
+
+// TestMigrateLegacy 旧目录 winmtr-go 并入新目录 com.aimole.winmtr-go：
+// 新目录不存在时整目录改名；两者都在时只补迁新目录缺少的文件，绝不覆盖。
+func TestMigrateLegacy(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "appdata")
+	t.Setenv("APPDATA", base)
+	oldDir := filepath.Join(base, "winmtr-go")
+	newDir, err := config.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 无旧目录：新装用户，无事可做
+	if note := config.MigrateLegacy(); note != "" {
+		t.Errorf("无旧目录时不应迁移，得到 %q", note)
+	}
+
+	// 旧目录存在、新目录不存在：整体改名
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "config.toml"), []byte("interval = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "querylist.txt"), []byte("1.1.1.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if note := config.MigrateLegacy(); note == "" {
+		t.Error("旧目录存在时应报告迁移")
+	}
+	if _, err := os.Stat(filepath.Join(newDir, "config.toml")); err != nil {
+		t.Errorf("迁移后新目录缺 config.toml：%v", err)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Error("整体迁移后旧目录应不复存在")
+	}
+
+	// 两者都在：新目录已有的 config.toml、querylist.txt 保留，旧目录独有文件补迁
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "config.toml"), []byte("interval = 9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "querylist.txt"), []byte("2.2.2.2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "winmtr-go.log"), []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if note := config.MigrateLegacy(); note == "" {
+		t.Error("补迁发生时应报告迁移")
+	}
+	b, err := os.ReadFile(filepath.Join(newDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "interval = 1\n" {
+		t.Errorf("新目录已有配置被覆盖：%q", b)
+	}
+	b, err = os.ReadFile(filepath.Join(newDir, "querylist.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "1.1.1.1\n" {
+		t.Errorf("新目录已有历史被覆盖：%q", b)
+	}
+	b, err = os.ReadFile(filepath.Join(newDir, "winmtr-go.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "old\n" {
+		t.Errorf("旧目录独有文件未补迁：%q", b)
 	}
 }

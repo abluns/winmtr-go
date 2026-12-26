@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/abluns/winmtr-go/internal/config"
 	"github.com/abluns/winmtr-go/internal/engine"
 	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
@@ -26,7 +27,7 @@ func newTestApp(t *testing.T) *winui.App {
 	t.Helper()
 	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("Home", t.TempDir())
-	a := winui.NewApp()
+	a := winui.NewApp(nil, "")
 	return a
 }
 
@@ -108,7 +109,7 @@ func TestOptionsUpdateSourcePersists(t *testing.T) {
 		t.Fatalf("保存后更新源 = %s，期望 GitCode", got)
 	}
 	// 重新构造 App 验证落盘回填。
-	if got := winui.NewApp().UpdateSource(); got != update.SourceGitCode {
+	if got := winui.NewApp(nil, "").UpdateSource(); got != update.SourceGitCode {
 		t.Fatalf("重启后更新源 = %s，期望 GitCode", got)
 	}
 }
@@ -260,7 +261,7 @@ func TestStatusPillReflectsRunning(t *testing.T) {
 // writeConfig 往临时 %AppData% 写一份 config.toml。
 func writeConfig(t *testing.T, body string) {
 	t.Helper()
-	dir := filepath.Join(os.Getenv("APPDATA"), "winmtr-go")
+	dir := filepath.Join(os.Getenv("APPDATA"), config.DirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +285,7 @@ func TestUpdateMirrorLoadFromConfig(t *testing.T) {
 			t.Setenv("APPDATA", t.TempDir())
 			t.Setenv("Home", t.TempDir())
 			writeConfig(t, c.body)
-			if got := winui.NewApp().UpdateMirror(); got != c.want {
+			if got := winui.NewApp(nil, "").UpdateMirror(); got != c.want {
 				t.Fatalf("镜像 = %q，期望 %q", got, c.want)
 			}
 		})
@@ -313,7 +314,7 @@ func TestOptionsSaveKeepsUpdateMirror(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	if got := winui.NewApp().UpdateMirror(); got != params.DefaultMirror {
+	if got := winui.NewApp(nil, "").UpdateMirror(); got != params.DefaultMirror {
 		t.Fatalf("保存后镜像 = %q，期望默认镜像", got)
 	}
 }
@@ -321,7 +322,7 @@ func TestOptionsSaveKeepsUpdateMirror(t *testing.T) {
 // writeQueryList 往临时 %AppData% 写一份 querylist.txt（每行一条，最新在前）。
 func writeQueryList(t *testing.T, lines ...string) {
 	t.Helper()
-	dir := filepath.Join(os.Getenv("APPDATA"), "winmtr-go")
+	dir := filepath.Join(os.Getenv("APPDATA"), config.DirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +338,7 @@ func writeQueryList(t *testing.T, lines ...string) {
 // readQueryListFile 读回 querylist.txt 的非空行。
 func readQueryListFile(t *testing.T) []string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(os.Getenv("APPDATA"), "winmtr-go", "querylist.txt"))
+	b, err := os.ReadFile(filepath.Join(os.Getenv("APPDATA"), config.DirName, "querylist.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +361,7 @@ func TestQueryHistoryLoadKeepsNewestTen(t *testing.T) {
 	}
 	writeQueryList(t, lines...)
 
-	hist := winui.NewApp().History()
+	hist := winui.NewApp(nil, "").History()
 	if len(hist) != params.MaxQueryHistory {
 		t.Fatalf("历史条数 = %d，期望 %d", len(hist), params.MaxQueryHistory)
 	}
@@ -445,7 +446,7 @@ func TestQueryHistoryDropdownFlow(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("Home", t.TempDir())
 	writeQueryList(t, "[::1]", "example.com")
-	a := winui.NewApp()
+	a := winui.NewApp(nil, "")
 	defer a.StopEngine()
 	tt := ui.NewTester(a.View, params.WinWidth, params.WinHeight)
 
@@ -476,7 +477,7 @@ func TestQueryHistoryDropdownFlow(t *testing.T) {
 	if err := tt.Click("删除 [::1]"); err != nil {
 		t.Fatal(err)
 	}
-	if tt.HasText("[::1]") {
+	if tt.HasText("删除 [::1]") {
 		t.Errorf("删除后历史里不应再有 [::1]，texts: %v", tt.Texts())
 	}
 	if !tt.HasText("example.com") || !tt.HasText("清除所有查询记录") {

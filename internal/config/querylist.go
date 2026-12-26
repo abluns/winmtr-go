@@ -1,6 +1,6 @@
 // 查询历史持久化：与 config.toml 同目录的 querylist.txt，每行一条、最新
-// 在前。历史随每次查询高频变动，独立成纯文本文件，避免混入由选项对话框
-// 全量重写的 config.toml（如 .bash_history 之于 shell 配置）。
+// 在前。历史随每次查询高频变动，独立成纯文本文件，避免混入由选项保存
+// 重写的 config.toml（如 .bash_history 之于 shell 配置）。
 
 package config
 
@@ -13,11 +13,11 @@ import (
 // QueryListPath 查询历史文件路径：%AppData%\winmtr-go\querylist.txt
 // （与 config.toml 同目录）。
 func QueryListPath() (string, error) {
-	base, err := os.UserConfigDir()
+	dir, err := Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "winmtr-go", "querylist.txt"), nil
+	return filepath.Join(dir, "querylist.txt"), nil
 }
 
 // ReadQueryList 读取查询历史，保持文件顺序（最新在前）；跳过空行并去掉

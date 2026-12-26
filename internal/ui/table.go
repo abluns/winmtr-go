@@ -7,6 +7,7 @@ package ui
 import (
 	"strconv"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/abluns/winmtr-go/internal/engine"
@@ -17,66 +18,77 @@ import (
 // 主机名/归属地左对齐）。
 func tableColumns() []ui.TableColumn {
 	return []ui.TableColumn{
-		{Title: "序号", Width: 52, Align: ui.End},
+		{Title: "序号", Width: 52, Align: s.End},
 		{Title: "主机名", MinWidth: 120},
 		{Title: "归属地", Width: 80},
-		{Title: "丢包率", Width: 84, Align: ui.End},
-		{Title: "发送", Width: 52, Align: ui.End},
-		{Title: "接收", Width: 52, Align: ui.End},
-		{Title: "最佳(ms)", Width: 78, Align: ui.End},
-		{Title: "平均(ms)", Width: 78, Align: ui.End},
-		{Title: "最差(ms)", Width: 78, Align: ui.End},
-		{Title: "最近(ms)", Width: 78, Align: ui.End},
+		{Title: "丢包率", Width: 84, Align: s.End},
+		{Title: "发送", Width: 52, Align: s.End},
+		{Title: "接收", Width: 52, Align: s.End},
+		{Title: "最佳(ms)", Width: 78, Align: s.End},
+		{Title: "平均(ms)", Width: 78, Align: s.End},
+		{Title: "最差(ms)", Width: 78, Align: s.End},
+		{Title: "最近(ms)", Width: 78, Align: s.End},
 	}
 }
 
 // tableCard 表格卡：只保留一像素主题描边（不填底色），内部是数据行虚拟化
 // 列表；无数据时整块占位。
-func (a *App) tableCard(c *ui.Context) {
-	t := c.Theme()
-	ui.Box(c).Margin(0, 14, 0, 14).Grow(1).Radius(t.Radius).Border(1, t.Border).Children(func() {
-		if len(a.snap.rows) == 0 {
-			ui.Box(c).Fill().Center().Children(func() {
-				ui.Text(c, "输入目标主机，点击「开始」进行探测").TextColor(t.TextMuted)
-			})
-			return
-		}
-		a.rows.RowHeight = 32
-		ui.Table(c, &a.rows, tableColumns(), len(a.snap.rows), func(row, col int) { a.cell(c, row, col) }).Grow(1)
+func (a *App) tableCard() {
+	c := ui.Current()
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
+	ui.Box().Style(s.Margin(0, 14, 0, 14), s.Grow(1), s.Radius(t.Radius), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Show(func() bool { return len(a.snap.Get().rows) == 0 },
+			func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text("输入目标主机，点击「开始」进行探测").Style(s.TextColor(s.Palette.TextMuted))
+				})
+			},
+			func() {
+				ui.Table(func() []engine.Row { return a.snap.Get().rows },
+					func(r engine.Row) int { return r.No },
+					tableColumns(),
+					a.cell,
+				).RowHeight(32).Style(s.Grow(1))
+			},
+		)
 	})
 }
 
 // cell 单个单元格。列对齐由 TableColumn.Align 处理。
-func (a *App) cell(c *ui.Context, row, col int) {
-	r := a.snap.rows[row]
+func (a *App) cell(r engine.Row, col int) {
 	switch col {
 	case 0:
-		ui.Text(c, strconv.Itoa(r.No)).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(strconv.Itoa(r.No)).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	case 1:
-		a.hostCell(c, r)
+		a.hostCell(r)
 	case 2:
-		txt := a.geo.Text(r.IP)
-		ui.Text(c, txt).SingleLine().Tooltip(txt)
+		ui.Text(func() string {
+			a.geoRev.Get()
+			return a.geo.Text(r.IP)
+		}).Style(s.SingleLine(true)).Tooltip(func() string {
+			a.geoRev.Get()
+			return a.geo.Text(r.IP)
+		})
 	case 3:
-		a.lossCell(c, r.Loss)
+		a.lossCell(r.Loss)
 	case 4:
-		ui.Text(c, strconv.Itoa(r.Sent)).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(strconv.Itoa(r.Sent)).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	case 5:
-		ui.Text(c, strconv.Itoa(r.Recv)).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(strconv.Itoa(r.Recv)).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	case 6:
-		ui.Text(c, r.Best).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(r.Best).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	case 7:
-		ui.Text(c, r.Avg).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(r.Avg).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	case 8:
-		ui.Text(c, r.Worst).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(r.Worst).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	case 9:
-		ui.Text(c, r.Last).Font(mono).FontSize(12.2).SingleLine()
+		ui.Text(r.Last).Style(s.Font(mono), s.FontSize(12.2), s.SingleLine(true))
 	}
 }
 
 // hostCell 主机名：域名(粗) + IP(等宽灰) / 仅 IP(粗) / 错误文案(斜体灰)。
 // 悬停提示给出全称（MyGo 的 Tooltip 悬停 0.6s 后出现在元素上方）。
-func (a *App) hostCell(c *ui.Context, r engine.Row) {
+func (a *App) hostCell(r engine.Row) {
 	full := hostFull(r)
 	switch {
 	case r.IP == "":
@@ -84,27 +96,27 @@ func (a *App) hostCell(c *ui.Context, r engine.Row) {
 		if name == "" {
 			name = "主机没有响应"
 		}
-		ui.Text(c, name).Italic().TextColor(c.Theme().TextMuted).SingleLine().Tooltip(full)
+		ui.Text(name).Style(s.Italic(true), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(full)
 	case r.Name == "":
-		ui.Text(c, r.IP).FontWeight(600).SingleLine().Tooltip(full)
+		ui.Text(r.IP).Style(s.FontWeight(600), s.SingleLine(true)).Tooltip(full)
 	default:
 		// 域名（系统字体 13sp）与 IP（等宽 11.5sp）同行，基线由 RichText 统一
-		ui.RichText(c,
-			ui.Span{Text: r.Name, Weight: 600},
-			ui.Span{Text: " " + r.IP, Font: mono, Size: 11.5, Color: c.Theme().TextMuted},
-		).SingleLine().Tooltip(full)
+		ui.RichText(func() {
+			ui.Text(r.Name).Style(s.FontWeight(600))
+			ui.Text(" "+r.IP).Style(s.Font(mono), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+		}).Style(s.SingleLine(true)).Tooltip(full)
 	}
 }
 
 // lossCell 丢包率徽标：MyGo 原生 Badge（默认底色），文字按主题语义色分档
 // （成功/警告/危险）。
-func (a *App) lossCell(c *ui.Context, loss float64) {
+func (a *App) lossCell(loss float64) {
 	txt := strconv.FormatFloat(loss, 'f', 2, 64) + "%"
-	fg := c.Theme().Success
+	fg := s.Palette.Success
 	if loss > 25 {
-		fg = c.Theme().Danger
+		fg = s.Palette.Danger
 	} else if loss > 5 {
-		fg = c.Theme().Warning
+		fg = s.Palette.Warning
 	}
-	ui.Badge(c, txt).TextColor(fg)
+	ui.Badge(txt).Style(s.TextColor(fg))
 }

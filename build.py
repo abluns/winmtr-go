@@ -3,9 +3,10 @@
 
 用法：
     python build.py                # 版本号取自 mygo.json
-    python build.py 0.2.9          # 指定版本号（写入 exe 与校验文件）
+    python build.py 0.3.0          # 指定版本号（写入 exe 与校验文件）
     python build.py --fix          # 先自动 gofmt/goimports 再构建
     python build.py --skip-tests   # 跳过单元测试，赶时间时用
+    python build.py --skip-check   # 跳过格式、静态检查与单元测试
     python build.py --check        # 只跑到检查与测试，不产出二进制
 
 流程：
@@ -37,6 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = json.loads((ROOT / "mygo.json").read_text(encoding="utf-8"))
+APP_NAME = CONFIG["name"]
 BIN_DIR = ROOT / "bin"
 ICON_PNG = ROOT / CONFIG["icon"]
 SYSO = ROOT / "rsrc_windows_amd64.syso"
@@ -46,11 +48,11 @@ BINARY = CONFIG["slug"] + ".exe"  # 产物全小写，输出到 bin/
 GO_MODULE = "github.com/abluns/winmtr-go"
 RELEASE_REPO = "abluns/winmtr-go"
 LATEST_MANIFEST = "latest.json"
-# 版本号注入 internal/params 的包级变量（页脚显示与校验共用这一处）
-VERSION_PKG = "github.com/abluns/winmtr-go/internal/params"
+BUILD_TAG = "mygo_nowebview"  # 去掉 exe 里的 WebView2 加载代码
+MANIFEST = ROOT / "embed.manifest"
 
 # 版本号接受 主.次.修订 或 主.次.修订.序号（可带 -后缀），与发行 tag v<版本> 对齐；
-# 同一天多次发布用第四段序号区分，例如 0.2.9.1。
+# 同一天多次发布用第四段序号区分，例如 0.3.0.1。
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(-[0-9A-Za-z.]+)?$")
 
 STEP_TOTAL = 6
@@ -104,23 +106,25 @@ def tool_version(command, args, strip_prefix=""):
 def parse_args(argv):
     """解析命令行：位置参数是版本号，其余是开关。"""
     version = os.environ.get("WINMTR_VERSION", CONFIG["version"])
-    options = {"fix": False, "skip_tests": False, "check": False}
+    options = {"fix": False, "skip_tests": False, "skip_check": False, "check": False}
     for arg in argv:
         if arg == "--fix":
             options["fix"] = True
         elif arg == "--skip-tests":
             options["skip_tests"] = True
+        elif arg == "--skip-check":
+            options["skip_check"] = True
         elif arg == "--check":
             options["check"] = True
         elif arg in ("-h", "--help"):
             info(__doc__)
             sys.exit(0)
         elif arg.startswith("-"):
-            fail(f"未知参数 {arg}（可用 --fix / --skip-tests / --check）")
+            fail(f"未知参数 {arg}（可用 --fix / --skip-tests / --skip-check / --check）")
         else:
             version = arg
     if not VERSION_RE.match(version):
-        fail(f"版本号 {version!r} 不合法，应为 主.次.修订 或 主.次.修订.序号，例如 0.2.9 / 0.2.9.1")
+        fail(f"版本号 {version!r} 不合法，应为 主.次.修订 或 主.次.修订.序号，例如 0.3.0 / 0.3.0.1")
     return version, options
 
 
@@ -183,6 +187,8 @@ def detect_environment(env, check_mode=False):
     else:
         if not ICON_PNG.exists():
             fail(f"缺少图标文件：{ICON_PNG}")
+        if not MANIFEST.exists():
+            fail(f"缺少清单文件：{MANIFEST}")
         rsrc = find_rsrc(go, env)
         info(f"  rsrc    : {rsrc}")
         release_binary(BIN_DIR / BINARY)
@@ -203,7 +209,9 @@ def ensure_dependencies(go):
     info()
 
 
-def check_format(sources, fix):
+def check_format(sources, fix, skip_check=False):
+    if skip_check:
+        return
     step(3, "代码格式")
     if fix:
         info("  gofmt -w ...")
@@ -229,7 +237,9 @@ def check_format(sources, fix):
     info()
 
 
-def static_checks(go):
+def static_checks(go, skip_check=False):
+    if skip_check:
+        return
     step(4, "静态检查")
     info("  go vet ./...")
     if run([go, "vet", "./..."]).returncode != 0:
@@ -247,7 +257,7 @@ def static_checks(go):
 def run_tests(go, skip):
     step(5, "单元测试")
     if skip:
-        info("  已按 --skip-tests 跳过")
+        info("  已按 --skip-tests / --skip-check 跳过")
         info()
         return
     info("  go test ./...")
@@ -457,6 +467,7 @@ def build(go, rsrc, version, env):
         ico.write_bytes(png_to_ico(ICON_PNG.read_bytes()))
         resources = [
             rsrc,
+            f"-manifest={MANIFEST}",
             f"-ico={ico}",
             "-arch=amd64",
             f"-o={SYSO}",
@@ -466,10 +477,25 @@ def build(go, rsrc, version, env):
                 fail("rsrc 生成资源失败")
             set_group_icon_id(SYSO)
 
-            # -H=windowsgui：GUI 子系统，否则 exe 会弹出黑色控制台窗口。
-            ldflags = f"-H windowsgui -s -w -X {VERSION_PKG}.AppVersion={version}"
-            info(f"  go build -trimpath -ldflags=\"{ldflags}\"")
-            if run([go, "build", "-trimpath", f"-ldflags={ldflags}", "-o", target, "."], env=env).returncode != 0:
+            # 版本号等经官方 ldflags 注入 mygo，界面与更新检查用 mygo.App.Version() 读取。
+            ldflags = " ".join([
+                "-s -w -H=windowsgui",
+                f"-X github.com/egoist/mygo.packageName={APP_NAME}",
+                f"-X github.com/egoist/mygo.packageVersion={version}",
+                f"-X github.com/egoist/mygo.packageIdentifier={CONFIG['identifier']}",
+                "-X github.com/egoist/mygo.production=1",
+            ])
+            cmd = [
+                go,
+                "build",
+                "-tags=" + BUILD_TAG,
+                "-trimpath",
+                "-ldflags", ldflags,
+                "-o", str(target),
+                ".",
+            ]
+            info(f"  go build -trimpath -ldflags=\"{ldflags}\" -o {target}")
+            if run(cmd, env=env).returncode != 0:
                 fail("编译失败")
         finally:
             SYSO.unlink(missing_ok=True)
@@ -528,9 +554,9 @@ def main():
     env = build_env()
     go, sources, rsrc = detect_environment(env, options["check"])
     ensure_dependencies(go)
-    check_format(sources, options["fix"])
-    static_checks(go)
-    run_tests(go, options["skip_tests"])
+    check_format(sources, options["fix"], options["skip_check"])
+    static_checks(go, options["skip_check"])
+    run_tests(go, options["skip_tests"] or options["skip_check"])
     if options["check"]:
         info("--check 模式：检查与测试已通过，跳过编译。")
         pause_before_exit()

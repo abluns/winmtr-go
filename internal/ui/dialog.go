@@ -7,6 +7,7 @@ package ui
 import (
 	"fmt"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/abluns/winmtr-go/internal/params"
@@ -14,94 +15,97 @@ import (
 )
 
 // dialogs 模态层：页脚互斥入口不会同开
-func (a *App) dialogs(c *ui.Context) {
-	if a.optsOpen {
-		ui.Modal(c, &a.optsOpen, func() {
-			ui.Column(c).Width(360).Children(func() {
-				a.optionsBody(c)
-			})
-		})
-	}
+func (a *App) dialogs() {
+	ui.Dialog(a.optsOpen, func(panel ui.Element) {
+		panel.Label("选项").Style(s.Width(360))
+		a.optionsBody()
+	})
+
 	// 更新确认：确认更新会重启程序，按钮按 destructive 样式显示。
-	if a.askUpdate {
-		state := a.uState
-		switch ui.AlertDialogWith(c, &a.askUpdate, titleOfUpdate(state.latest),
-			"将从 "+update.SourceName(state.source)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。",
-			ui.AlertButton{Label: "取消"},
-			ui.AlertButton{Label: "下载并安装", Destructive: true}) {
-		case 1:
-			a.beginUpdateDownload()
-		}
-	}
+	ui.AlertDialog(a.updateAskOpen,
+		func() string { return titleOfUpdate(a.uState.Get().Latest) },
+		func() string {
+			state := a.uState.Get()
+			return "将从 " + update.SourceName(state.Source) +
+				" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。"
+		},
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "下载并安装", Destructive: true, OnClick: a.beginUpdateDownload},
+	)
+
 	// 下载进度框：进行中不允许点遮罩/Esc 静默关闭，必须走「取消下载」。
-	a.updateProgressView(c)
+	a.updateProgressView()
 }
 
 // optionsBody 选项对话框：标题 + 原生表单 + 页脚按钮
-func (a *App) optionsBody(c *ui.Context) {
-	ui.Text(c, "选项").FontSize(14.5).FontWeight(600).SingleLine()
-	ui.Divider(c)
-	ui.Form(c, func() {
-		ui.Field(c, "间隔（秒）：", func() {
+func (a *App) optionsBody() {
+	ui.Text("选项").Style(s.FontSize(14.5), s.FontWeight(600), s.SingleLine(true))
+	ui.Divider()
+	ui.Form(func() {
+		ui.Field("间隔（秒）：", func() {
 			// 千分之一秒步长，覆盖引擎的毫秒精度；越界/非数字由原生输入标记
-			ui.DecimalInput(c, &a.optIV,
+			ui.DecimalInput(a.optIV,
 				fmt.Sprintf("%.3f", params.MinIntervalSec),
 				fmt.Sprintf("%.3f", params.MaxIntervalSec),
 				fmt.Sprintf("%.3f", params.IntervalStepSec))
 		})
-		ui.Field(c, "Ping大小(字节)：", func() {
-			ui.NumberInput(c, &a.optSize, params.MinSize, params.MaxSize, 1)
+		ui.Field("Ping大小(字节)：", func() {
+			ui.NumberInput(a.optSize, params.MinSize, params.MaxSize, 1)
 		})
-		ui.Field(c, "列表中的最大主机数：", func() {
-			ui.NumberInput(c, &a.optMaxRows, 1, params.MaxHops, 1)
+		ui.Field("列表中的最大主机数：", func() {
+			ui.NumberInput(a.optMaxRows, 1, params.MaxHops, 1)
 		})
-		ui.Field(c, "解析名称：", func() {
-			ui.Checkbox(c, &a.optResolve, "")
+		ui.Field("解析名称：", func() {
+			ui.Checkbox(a.optResolve, "")
 		})
-		ui.Field(c, "归属地APIKey：", func() {
-			ui.TextInput(c, &a.optKey)
+		ui.Field("归属地APIKey：", func() {
+			ui.TextInput(a.optKey)
 		})
 		// 更新源：页脚「检查更新」与下载都按这里选定的来源请求。
 		// 分段控件保持自身标签宽度，不随表单列铺满（特例）。
-		ui.Field(c, "更新源：", func() {
-			ui.Segmented(c, &a.optUpdateSource, "GitHub", "GitCode").AlignSelf(ui.Start)
+		ui.Field("更新源：", func() {
+			ui.Segmented(a.optUpdateSource, "GitHub", "GitCode").Style(s.AlignSelf(s.Start))
 		})
 		// CDN 加速地址只服务 GitHub（选中 GitCode 时不显示）：直连 GitHub 超时后
 		// 改走该地址；留空则使用默认镜像。
-		if updateSourceAt(a.optUpdateSource) == update.SourceGitHub {
-			ui.Field(c, "CDN加速地址：", func() {
-				ui.TextInput(c, &a.optMirror).Placeholder("https://gh-proxy.com/（留空使用默认镜像）")
+		ui.Show(func() bool { return updateSourceAt(a.optUpdateSource.Get()) == update.SourceGitHub }, func() {
+			ui.Field("CDN加速地址：", func() {
+				ui.TextInput(a.optMirror).Placeholder("https://gh-proxy.com/（留空使用默认镜像）")
 			})
-		}
-	}).PaddingY(14)
-	ui.Divider(c)
-	ui.Row(c).FillWidth().PaddingTop(12).Justify(ui.End).AlignItems(ui.Center).Gap(9).Children(func() {
-		ui.PrimaryButton(c, "保存").OnClick(a.applyOptions)
-		ui.Button(c, "取消").OnClick(func() { a.optsOpen = false })
+		})
+	}).Style(s.Padding(14, 0, 14, 0))
+	ui.Divider()
+	ui.Row().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Justify(s.End), s.Align(s.Center), s.Gap(9)).Children(func() {
+		ui.PrimaryButton("保存").OnClick(a.applyOptions)
+		ui.Button("取消").OnClick(func() { a.optsOpen.Set(false) })
 	})
 }
 
 // updateProgressView 下载进度弹框：被遮罩/Esc 关掉时立刻恢复，进行中只能
 // 通过「取消下载」结束。
-func (a *App) updateProgressView(c *ui.Context) {
-	state := a.uState
-	ui.Modal(c, &a.updateDlgOpen, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, titleOfUpdate(state.latest)).FontSize(14.5).FontWeight(600).SingleLine()
-			ui.Progress(c, updateProgressValue(state))
-			ui.Text(c, updateProgressText(state)).FontSize(11).TextColor(c.Theme().TextMuted)
-			if state.phase == updatePhaseDownload {
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					label := "取消下载"
-					if state.cancelling {
-						label = "正在取消…"
+func (a *App) updateProgressView() {
+	ui.Dialog(a.updateDlgOpen, func(panel ui.Element) {
+		panel.Label("更新软件").Style(s.Width(380), s.Gap(10))
+		ui.Text(func() string { return titleOfUpdate(a.uState.Get().Latest) }).
+			Style(s.FontSize(14.5), s.FontWeight(600), s.SingleLine(true))
+		ui.ProgressBar(func() float64 { return update.ProgressValue(a.uState.Get()) }).
+			Style(s.Width(s.Fill))
+		ui.Text(func() string { return update.ProgressText(a.uState.Get()) }).
+			Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		ui.Show(func() bool { return a.uState.Get().Phase == update.PhaseDownload }, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+				ui.Button(func() string {
+					if a.uState.Get().Cancelling {
+						return "正在取消…"
 					}
-					ui.Button(c, label).OnClick(a.cancelUpdate)
-				})
-			}
+					return "取消下载"
+				}).OnClick(a.cancelUpdate)
+			})
 		})
 	})
-	if a.uState.phase != updatePhaseIdle {
-		a.updateDlgOpen = true
-	}
+	ui.Watch(a.updateDlgOpen.Get, func(on, _ bool) {
+		if !on && a.uState.Peek().Phase != update.PhaseIdle {
+			a.updateDlgOpen.Set(true)
+		}
+	})
 }

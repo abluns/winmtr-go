@@ -42,7 +42,6 @@ type Transport struct {
 // New 返回走系统代理、只镜像 GitHub 主机的传输层；mirrors 为空则只直连。
 func New(mirrors []string) *Transport {
 	return &Transport{
-		Base:    netproxy.Transport().Clone(),
 		Mirrors: mirrors,
 		Timeout: params.MirrorTimeout,
 	}

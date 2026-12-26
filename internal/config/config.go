@@ -1,14 +1,16 @@
 // 配置持久化：%AppData%\winmtr-go\config.toml（TOML）。
-// 选项对话框保存时全量落盘，启动时加载；缺键、非法值或文件不存在一律静默回退
-// 默认值。
+// 键名只在 config 包内维护，界面与更新辅助进程都通过 LoadSettings /
+// SaveSettings / UpdateSettings 读写；未知键原样保留，配置文件解析失败时不覆盖。
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -22,38 +24,168 @@ const (
 	writeBackoff  = 50 * time.Millisecond
 )
 
-// Path 配置文件路径：%AppData%\winmtr-go\config.toml
-// （os.UserConfigDir 在 Windows 下返回 %AppData%，即 Roaming）。
-func Path() (string, error) {
+const (
+	// DirName 是 AppData 下的配置目录名，用反向域名避免歧义与冲突。
+	DirName = "com.aimole.winmtr-go"
+	// legacyDirName 是 0.2.9 及之前版本使用的目录名；首次启动把其中的
+	// 配置迁移到 DirName，迁完不再回头。
+	legacyDirName = "winmtr-go"
+)
+
+// Dir 返回用户数据目录：%AppData%\com.aimole.winmtr-go。
+func Dir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "winmtr-go", "config.toml"), nil
+	return filepath.Join(base, DirName), nil
 }
 
-// Read 读取 TOML 为字符串键值对；数值和布尔归一到程序内部使用的文本表示。
-// 文件不存在或解析失败按缺键处理，返回空 map 也合法。
-func Read(path string) map[string]string {
-	kv := map[string]string{}
+// CacheDir 返回缓存目录：%LocalAppData%\com.aimole.winmtr-go。
+func CacheDir() (string, error) {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, DirName), nil
+}
+
+// MigrateLegacy 把旧目录 %AppData%\winmtr-go 的配置并到新目录：
+// 旧目录还在而新目录不存在时整目录改名；两者都在时只补迁新目录缺少的
+// 文件，绝不覆盖已有配置。返回做了迁移的说明，未迁移返回空串；失败只
+// 上报，不阻止启动（老配置仍在原处，程序按默认值运行）。
+func MigrateLegacy() string {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	old := filepath.Join(base, legacyDirName)
+	if _, err := os.Stat(old); err != nil {
+		return "" // 旧目录不存在：新装用户，无事可做
+	}
+	dir, err := Dir()
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(dir); err != nil {
+		if err := os.Rename(old, dir); err == nil {
+			return "已把配置从 " + old + " 迁移到 " + dir
+		}
+		// 整目录改名失败（如被占用）退回逐文件补迁
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	moved := []string{}
+	for _, name := range []string{"config.toml", "querylist.txt", "winmtr-go.log"} {
+		src := filepath.Join(old, name)
+		dst := filepath.Join(dir, name)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if _, err := os.Stat(dst); err == nil {
+			continue // 新目录已有同名文件，保留新的
+		}
+		if err := os.Rename(src, dst); err == nil {
+			moved = append(moved, name)
+		}
+	}
+	if len(moved) == 0 {
+		return ""
+	}
+	return "已从旧目录补迁配置：" + strings.Join(moved, "、")
+}
+
+// Path 配置文件路径：%AppData%\winmtr-go\config.toml
+// （os.UserConfigDir 在 Windows 下返回 %AppData%，即 Roaming）。
+func Path() (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.toml"), nil
+}
+
+// Settings 是 WinMTR-Go 的用户配置。字段统一保存文本表示，界面读取时校验并
+// 回退默认值；未知键放进 extra，保存时原样写回。
+type Settings struct {
+	Interval           string
+	Size               string
+	MaxRows            string
+	Resolve            string
+	GeoKey             string
+	UpdateSource       string
+	UpdateMirror       string
+	InstalledRelease   string
+	InstalledReleaseAt string
+	extra              map[string]any
+}
+
+var knownSettingKeys = map[string]bool{
+	"interval":             true,
+	"size":                 true,
+	"max_rows":             true,
+	"resolve":              true,
+	"geo_key":              true,
+	"update_source":        true,
+	"update_mirror":        true,
+	"installed_release":    true,
+	"installed_release_at": true,
+}
+
+var settingsMu sync.Mutex
+
+// LoadSettings 读取 TOML 配置。文件不存在返回零值与 nil；文件存在但解析失败
+// 返回错误，调用方不应静默用默认值覆盖用户配置。
+func LoadSettings(path string) (Settings, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Settings{}, nil
+		}
+		return Settings{}, err
+	}
 	var raw map[string]any
-	if _, err := toml.DecodeFile(path, &raw); err != nil {
-		return kv
+	if _, err := toml.Decode(string(data), &raw); err != nil {
+		return Settings{}, fmt.Errorf("解析配置文件失败：%w", err)
 	}
-	for k, v := range raw {
-		kv[k] = text(v)
+	settings := Settings{
+		Interval:           settingString(raw, "interval"),
+		Size:               settingString(raw, "size"),
+		MaxRows:            settingString(raw, "max_rows"),
+		Resolve:            settingString(raw, "resolve"),
+		GeoKey:             settingString(raw, "geo_key"),
+		UpdateSource:       settingString(raw, "update_source"),
+		UpdateMirror:       settingString(raw, "update_mirror"),
+		InstalledRelease:   settingString(raw, "installed_release"),
+		InstalledReleaseAt: settingString(raw, "installed_release_at"),
 	}
-	return kv
+	for key, value := range raw {
+		if knownSettingKeys[key] {
+			continue
+		}
+		if settings.extra == nil {
+			settings.extra = make(map[string]any)
+		}
+		settings.extra[key] = value
+	}
+	return settings, nil
 }
 
-// Write 写 TOML（BurntSushi/toml 对 map 按键排序，重复生成文件字节稳定）。
-// 已知的数值键写成 TOML 数值，其余写成字符串；解析不了的值保留原样，避免
-// 手工编辑的坏值被静默改成别的配置。
-func Write(path string, kv map[string]string) error {
-	doc := make(map[string]any, len(kv))
-	for k, v := range kv {
-		doc[k] = value(k, v)
+// SaveSettings 把配置全量落盘为 TOML；未知键一并保留，重复生成字节稳定。
+func SaveSettings(path string, settings Settings) error {
+	doc := make(map[string]any, len(settings.extra)+9)
+	for key, value := range settings.extra {
+		doc[key] = value
 	}
+	doc["interval"] = value("interval", settings.Interval)
+	doc["size"] = value("size", settings.Size)
+	doc["max_rows"] = value("max_rows", settings.MaxRows)
+	doc["resolve"] = value("resolve", settings.Resolve)
+	doc["geo_key"] = settings.GeoKey
+	doc["update_source"] = settings.UpdateSource
+	doc["update_mirror"] = settings.UpdateMirror
+	doc["installed_release"] = settings.InstalledRelease
+	doc["installed_release_at"] = settings.InstalledReleaseAt
+
 	var b strings.Builder
 	b.WriteString("# WinMTR-Go 配置文件（TOML，程序自动生成，可手工编辑；缺失或非法的项回退默认值）\n")
 	if err := toml.NewEncoder(&b).Encode(doc); err != nil {
@@ -62,13 +194,34 @@ func Write(path string, kv map[string]string) error {
 	return writeFile(path, b.String())
 }
 
+// UpdateSettings 读取最新配置、交给 fn 修改后原子写回；解析失败时直接返回错误，
+// 不覆盖损坏或手工编辑有误的文件。
+func UpdateSettings(path string, fn func(*Settings)) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	settings, err := LoadSettings(path)
+	if err != nil {
+		return err
+	}
+	fn(&settings)
+	return SaveSettings(path, settings)
+}
+
 // UpdateInstalledRelease 记录最近一次成功安装的发行版 tag 与发布时间，保留
-// 配置里的其他键。键名与读写方式只在 config 包内维护。
+// 配置里的其他键与未知键。
 func UpdateInstalledRelease(path, tag, releasedAt string) error {
-	kv := Read(path)
-	kv["installed_release"] = tag
-	kv["installed_release_at"] = releasedAt
-	return Write(path, kv)
+	return UpdateSettings(path, func(settings *Settings) {
+		settings.InstalledRelease = tag
+		settings.InstalledReleaseAt = releasedAt
+	})
+}
+
+func settingString(raw map[string]any, key string) string {
+	value, ok := raw[key]
+	if !ok {
+		return ""
+	}
+	return text(value)
 }
 
 // writeFile 把配置落到 path：先写同目录临时文件再原子替换，写到一半被中断也
@@ -115,7 +268,8 @@ func writeAtomic(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// value 把程序内部的文本值转成 TOML 原生类型；不认识或非法的值原样保留。
+// value 把程序内部的文本值转成 TOML 原生类型；已知的数值键写成数值，其余写成
+// 字符串，解析不了的值保留原样，避免手工编辑的坏值被静默改成别的配置。
 func value(key, s string) any {
 	switch key {
 	case "interval":

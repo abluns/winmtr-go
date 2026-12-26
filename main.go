@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -15,8 +16,10 @@ import (
 
 	"github.com/abluns/winmtr-go/assets"
 	"github.com/abluns/winmtr-go/internal/apply"
+	"github.com/abluns/winmtr-go/internal/config"
 	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
+	winapi "github.com/abluns/winmtr-go/internal/winapi"
 )
 
 func main() {
@@ -25,8 +28,27 @@ func main() {
 		os.Exit(apply.RunApplyHelper(os.Args[1:]))
 	}
 
-	a := winui.NewApp()
+	mygo.App.SetName(params.AppTitle)
+	if err := winapi.CheckSupported(); err != nil {
+		winapi.MessageBox(params.AppTitle, err.Error(), true)
+		return
+	}
+	// 0.2.9 及之前版本把配置放在 %AppData%\winmtr-go，先并到新目录再读配置。
+	migrateNote := config.MigrateLegacy()
+	redirectPaths()
+	if !mygo.App.RequestSingleInstanceLock() {
+		return // 已有实例在运行：本进程退出，由 OnSecondInstance 唤起原窗口
+	}
+	version := mygo.App.Version()
+	logger, closeLog := config.OpenLog(version)
+	defer closeLog()
+	if migrateNote != "" && logger != nil {
+		logger.Printf("%s", migrateNote)
+	}
+
+	a := winui.NewApp(logger, version)
 	a.Logo = winui.DecodeLogo(assets.IconPNG) // 标题栏 LOGO（解码失败时为 nil，界面自动退化）
+	mygo.App.OnSecondInstance(func([]string, string) { a.Focus() })
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     params.AppTitle,
@@ -64,7 +86,23 @@ func main() {
 		}
 	})
 	if err := mygo.App.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		if logger != nil {
+			logger.Printf("退出：%v", err)
+		}
+		winapi.MessageBox(params.AppTitle, "程序运行失败："+err.Error(), true)
+	}
+}
+
+// redirectPaths 把 MyGo 的日志、数据和缓存目录改到与配置一致的英文目录名下，
+// 避免在 Roaming 里按应用名另生成一套目录。
+func redirectPaths() {
+	if dir, err := config.Dir(); err == nil {
+		mygo.App.SetPath(mygo.PathUserData, dir)
+		logs := filepath.Join(dir, "logs")
+		_ = os.MkdirAll(logs, 0o755)
+		mygo.App.SetPath(mygo.PathLogs, logs)
+	}
+	if dir, err := config.CacheDir(); err == nil {
+		mygo.App.SetPath(mygo.PathCache, dir)
 	}
 }

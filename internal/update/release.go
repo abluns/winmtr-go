@@ -38,7 +38,7 @@ const (
 	SourceGitCode Source = "gitcode"
 )
 
-// sourceSpec 描述一个来源的接口地址与查询参数。
+// sourceSpec 描述一个来源的接口地址、查询参数与鉴权方式。
 type sourceSpec struct {
 	name           string
 	base           string
@@ -160,7 +160,7 @@ func parseSHA256(v string) (string, bool) {
 	return d, true
 }
 
-// Release 是发行版接口返回的信息，GitHub 与 GitCode 的字段基本一致。
+// Release 是发行版接口返回的信息，统一表示 GitHub 与 GitCode 的版本字段。
 type Release struct {
 	TagName    string    `json:"tag_name"`
 	Name       string    `json:"name"`

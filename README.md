@@ -22,7 +22,7 @@ WinMTR-Go 使用 Go 与 [MyGo](https://mygo.run/zh) 原生自绘界面开发，�
 |---|---|
 | 路径探测 | 30 跳并发探测，每 TTL 一个常驻 goroutine，逐跳实时统计丢包率、发送/接收与最佳/平均/最差/最近延迟；路径变化自动重置该跳统计 |
 | 目标解析 | 输入宽容，直接粘贴 URL、带协议/端口/路径的地址均可自动提取主机名或 IPv4 |
-| 查询历史 | 输入过的目标自动记录（最多 10 条，最新在前，持久化到 `%AppData%\winmtr-go\querylist.txt`）；支持下拉选取、悬停与方向键高亮、回车探测、单条删除与一键清空 |
+| 查询历史 | 输入过的目标自动记录（最多 10 条，最新在前，持久化到 `%AppData%\com.aimole.winmtr-go\querylist.txt`）；支持下拉选取、悬停与方向键高亮、回车探测、单条删除与一键清空 |
 | 归属地 | 主机名后显示每跳 IP 归属地（国家/省/市/区县/运营商）；保留地址本地标注「局域网 / 本机」，不耗配额；每个 IP 全程只查一次 |
 | 运行参数 | 选项对话框即时生效：探测间隔 0.1~10 秒、Ping 大小 1~1024 字节、列表最大主机数 1~30、是否反向解析主机名；全部选项自动保存到 `config.toml` |
 | 结果处理 | 统计可随时一键重置；结果支持一键复制 TSV（可直接粘贴进 Excel）或导出 txt |
@@ -34,7 +34,7 @@ WinMTR-Go 使用 Go 与 [MyGo](https://mygo.run/zh) 原生自绘界面开发，�
 
 从 Releases 下载最新 `winmtr-go.exe` 运行；如附带 `.sha256` 文件，可用于校验完整性。
 
-不需要管理员权限，不需要 CGo 工具链，支持 64 位 Windows 10 1607 或更高版本。
+需要 64 位 Windows 10/11，无需管理员权限与 CGo 工具链。
 
 ## 使用
 
@@ -56,16 +56,17 @@ winmtr-go.exe 223.5.5.5
 
 ```sh
 python build.py                # 完整检查并构建，版本号取自 mygo.json
-python build.py 0.2.9          # 指定版本号
+python build.py 0.3.0          # 指定版本号
 python build.py --fix          # 构建前整理 gofmt / goimports
 python build.py --skip-tests   # 跳过单元测试
+python build.py --skip-check   # 跳过格式、静态检查与单元测试
 python build.py --check        # 只跑检查与测试
 ```
 
 构建脚本依次执行环境检查、依赖校验、代码格式检查、静态检查、单元测试、图标资源生成与编译，自动生成校验文件与更新清单；旧程序还在运行会在第一步就结束它。仅支持在 Windows 上构建，手工编译可用：
 
 ```sh
-go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/internal/params.AppVersion=0.2.9" -o bin/winmtr-go.exe .
+go build -trimpath -tags=mygo_nowebview -ldflags "-s -w -H=windowsgui -X github.com/egoist/mygo.packageName=WinMTR-Go -X github.com/egoist/mygo.packageVersion=0.3.0 -X github.com/egoist/mygo.packageIdentifier=com.aimole.winmtr-go -X github.com/egoist/mygo.production=1" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -76,7 +77,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/abluns/winmtr-go/
 - `winmtr-go.exe.sha256`
 - `latest.json`（更新清单，发布 Release 时需与 exe、sha256 一并上传为附件）
 
-版本号规则为 `大版本.小版本.修订`，发行 tag 为 `v<版本号>`，例如 `0.2.9` 对应 `v0.2.9`；同一天多次发布时追加第四段序号，例如 `0.2.9.1`，更新检查按数字逐段比较，第四段更大会正常提示更新。
+版本号规则为 `大版本.小版本.修订`，发行 tag 为 `v<版本号>`，例如 `0.3.0` 对应 `v0.3.0`；同一天多次发布时追加第四段序号，例如 `0.3.0.1`，更新检查按数字逐段比较，第四段更大会正常提示更新。
 
 exe 文件图标在构建时由 `build.py` 从 `assets/icon.png` 生成多尺寸 ICO，再用 rsrc 生成临时的 `rsrc_windows_amd64.syso` 链接进 PE 资源节，构建结束（无论成功或失败）都会删除根目录的临时 syso；运行时窗口/任务栏图标与标题栏 LOGO 同样使用 `assets/icon.png`，由 `assets/assets.go` 嵌入。直接 `go build` 不会带 exe 图标，需要图标时请改用 `build.py`。
 
@@ -84,10 +85,12 @@ exe 文件图标在构建时由 `build.py` 从 `assets/icon.png` 生成多尺寸
 
 | 路径 | 说明 |
 |---|---|
-| `%AppData%\winmtr-go\config.toml` | 选项配置（TOML）：探测参数、归属地 API Key、更新源、CDN 加速地址与安装记录，可手工编辑 |
-| `%AppData%\winmtr-go\querylist.txt` | 查询历史（每行一条，最新在前，最多 10 条） |
+| `%AppData%\com.aimole.winmtr-go\config.toml` | 选项配置（TOML）：探测参数、归属地 API Key、更新源、CDN 加速地址与安装记录，可手工编辑 |
+| `%AppData%\com.aimole.winmtr-go\querylist.txt` | 查询历史（每行一条，最新在前，最多 10 条） |
+| `%AppData%\com.aimole.winmtr-go\winmtr-go.log` | 运行日志：检查更新失败等诊断信息 |
 
-API Key 以明文保存在 `config.toml`，请勿在共享机器上使用长期有效的 Key。
+
+API Key 以明文保存在 `config.toml`，请勿在共享机器上使用长期有效的 Key。保存配置时会保留手工添加的未知键；配置文件解析失败时不会覆盖原文件，本次启动按默认值运行。
 
 ## 开发
 
@@ -115,11 +118,12 @@ assets/icon.png             图标源文件：窗口/任务栏图标、标题栏
 assets/assets.go            图标资源包：嵌入 icon.png，供主程序与离屏快照测试解码 LOGO
 internal/engine/            探测引擎：IcmpSendEcho 封装、统计、主机名提取
 internal/geo/               归属地查询：aimole API 客户端、IP 级缓存、保留地址本地判定
-internal/config/            TOML 配置与查询历史读写（config.toml、querylist.txt）
+internal/config/            TOML 配置、查询历史与运行日志读写（config.toml、querylist.txt、winmtr-go.log）
 internal/ui/                MyGo 界面：主题、标题栏、控制条、结果表格、对话框、toast、更新入口
 internal/params/            集中存放可调参数：窗口与界面、引擎取值范围、更新与镜像、归属地、各处超时
-internal/update/            GitHub / GitCode 发行版检查、下载校验（SHA256）
+internal/update/            GitHub / GitCode 发行版检查、下载校验（SHA256）与更新界面状态文案
 internal/apply/             覆盖安装：更新辅助进程替换 exe 并重启
+internal/winapi/            Windows 系统能力：版本检查（仅支持 Win10/11）与原生 MessageBox
 internal/updatemirror/      更新请求的镜像回退：直连 GitHub 无响应时依次改走镜像
 tests/                      全部单元测试（引擎、归属地、界面、配置、更新与镜像回退）
 tests/shot_test.go          离屏界面快照测试（设置 WINMTR_SHOT_DIR 后运行）

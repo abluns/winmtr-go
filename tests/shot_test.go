@@ -33,7 +33,7 @@ func TestShot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := winui.NewApp()
+	a := winui.NewApp(nil, "")
 	a.Logo = winui.DecodeLogo(assets.IconPNG)
 	a.Refresh() // 取默认配置，否则页脚的间隔/包大小会显示为 0
 
