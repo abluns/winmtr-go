@@ -51,7 +51,7 @@ type sourceSpec struct {
 	latest         string // owner、repo 的路径模板
 	query          string
 	accept         string
-	latestRedirect bool // 通过 releases/latest 的跳转获取 tag，不调用 REST API
+	latestManifest bool // 通过最新发行版附件 latest.json 获取版本与文件信息
 }
 
 // sourceSpecs 按界面展示顺序排列。
@@ -61,7 +61,7 @@ var sourceSpecs = []struct {
 }{
 	{SourceGitHub, sourceSpec{
 		name: "GitHub", base: params.GitHubWeb,
-		latest: "/%s/releases/latest", accept: "text/html", latestRedirect: true,
+		latest: "/%s/releases/latest/download/latest.json", accept: "application/json", latestManifest: true,
 	}},
 	{SourceGitCode, sourceSpec{
 		name: "GitCode", base: params.GitCodeAPI,
@@ -108,7 +108,6 @@ func lookupSource(s Source) (sourceSpec, bool) {
 // GitHub 无响应时依次改走镜像。
 type Client struct {
 	api      *http.Client
-	redirect *http.Client
 	download *http.Client
 }
 
@@ -120,14 +119,7 @@ func NewClient(mirror string) *Client {
 	}
 	transport := updatemirror.New(mirrors)
 	return &Client{
-		api: &http.Client{Timeout: params.UpdateAPITimeout, Transport: transport},
-		redirect: &http.Client{
-			Timeout:   params.UpdateAPITimeout,
-			Transport: transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		api:      &http.Client{Timeout: params.UpdateAPITimeout, Transport: transport},
 		download: &http.Client{Timeout: params.UpdateDownloadTimeout, Transport: transport},
 	}
 }
@@ -205,8 +197,8 @@ func (c *Client) LatestFromSourceBase(ctx context.Context, s Source, base string
 
 func (c *Client) latestFrom(ctx context.Context, spec sourceSpec, base string) (*Release, error) {
 	u := strings.TrimRight(base, "/") + fmt.Sprintf(spec.latest, params.Repo)
-	if spec.latestRedirect {
-		return c.latestByRedirect(ctx, u, base)
+	if spec.latestManifest {
+		return c.latestFromManifest(ctx, u)
 	}
 	if spec.query != "" {
 		u += "?" + spec.query
@@ -214,17 +206,37 @@ func (c *Client) latestFrom(ctx context.Context, spec sourceSpec, base string) (
 	return c.fetchLatest(ctx, u, spec)
 }
 
-// latestByRedirect 从 GitHub Releases 页面的 releases/latest 跳转获取最新 tag，
-// 再按固定的附件命名拼出 exe 与校验文件地址，避免受 REST API 限流影响。
-func (c *Client) latestByRedirect(ctx context.Context, latestURL, base string) (*Release, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+// manifestPlatform 是更新清单里 Windows 64 位程序的键名。
+const manifestPlatform = "windows-amd64"
+
+// manifestAsset 是更新清单里的可执行文件信息。
+type manifestAsset struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// manifest 是发行版附件 latest.json 的结构。
+type manifest struct {
+	Version     string                   `json:"version"`
+	Tag         string                   `json:"tag"`
+	PublishedAt string                   `json:"published_at"`
+	Notes       string                   `json:"notes"`
+	Assets      map[string]manifestAsset `json:"assets"`
+}
+
+// latestFromManifest 读取最新发行版附件里的 latest.json，一次拿到版本、发布时间、
+// 更新说明与附件地址/大小/SHA256。清单不调用 REST API，也能被 CDN 镜像代理。
+func (c *Client) latestFromManifest(ctx context.Context, manifestURL string) (*Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", params.UserAgent)
 
-	resp, err := c.redirect.Do(req)
+	resp, err := c.api.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求发行版信息失败：%w", err)
 	}
@@ -233,10 +245,7 @@ func (c *Client) latestByRedirect(ctx context.Context, latestURL, base string) (
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrNoRelease
 	}
-	switch resp.StatusCode {
-	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
-		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-	default:
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		msg := strings.TrimSpace(string(body))
 		if msg != "" {
@@ -245,52 +254,47 @@ func (c *Client) latestByRedirect(ctx context.Context, latestURL, base string) (
 		return nil, fmt.Errorf("请求发行版信息失败：HTTP %s", resp.Status)
 	}
 
-	loc := strings.TrimSpace(resp.Header.Get("Location"))
-	if loc == "" {
-		return nil, fmt.Errorf("获取最新版本失败：跳转响应缺少 Location")
+	var doc manifest
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
+		return nil, fmt.Errorf("解析更新清单失败：%w", err)
 	}
-	baseURL, err := url.Parse(latestURL)
-	if err != nil {
-		return nil, fmt.Errorf("获取最新版本失败：%w", err)
-	}
-	ref, err := url.Parse(loc)
-	if err != nil {
-		return nil, fmt.Errorf("获取最新版本失败：跳转地址无效：%w", err)
-	}
-	tag := releaseTagFromPath(baseURL.ResolveReference(ref).Path)
+	tag := strings.TrimSpace(doc.Tag)
 	if tag == "" {
-		return nil, fmt.Errorf("获取最新版本失败：无法从跳转地址解析版本号")
+		return nil, fmt.Errorf("解析更新清单失败：缺少 tag")
 	}
-
-	downloadBase := strings.TrimRight(base, "/") + "/" + params.Repo +
-		"/releases/download/" + url.PathEscape(tag) + "/"
-	const exeName = "winmtr-go.exe"
+	entry, ok := doc.Assets[manifestPlatform]
+	if !ok {
+		return nil, ErrNoExecutable
+	}
+	name := strings.TrimSpace(entry.Name)
+	assetURL := strings.TrimSpace(entry.URL)
+	if !strings.HasSuffix(strings.ToLower(name), ".exe") || assetURL == "" {
+		return nil, ErrNoExecutable
+	}
+	digest, ok := parseSHA256(entry.SHA256)
+	if !ok {
+		return nil, ErrNoChecksum
+	}
+	var createdAt time.Time
+	if value := strings.TrimSpace(doc.PublishedAt); value != "" {
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			return nil, fmt.Errorf("解析更新清单失败：published_at 无效：%w", err)
+		}
+		createdAt = parsed
+	}
 	return &Release{
-		TagName: tag,
-		Name:    strings.TrimPrefix(tag, "v"),
-		Assets: []Asset{
-			{Name: exeName, URL: downloadBase + exeName},
-			{Name: exeName + ".sha256", URL: downloadBase + exeName + ".sha256"},
-		},
+		TagName:   tag,
+		Name:      strings.TrimSpace(doc.Version),
+		Body:      doc.Notes,
+		CreatedAt: createdAt,
+		Assets: []Asset{{
+			Name:   name,
+			URL:    assetURL,
+			Size:   entry.Size,
+			Digest: "sha256:" + digest,
+		}},
 	}, nil
-}
-
-// releaseTagFromPath 从 /releases/tag/<tag> 路径中取出 tag。
-func releaseTagFromPath(path string) string {
-	const marker = "/releases/tag/"
-	i := strings.Index(path, marker)
-	if i < 0 {
-		return ""
-	}
-	raw := strings.TrimPrefix(path[i+len(marker):], "/")
-	if j := strings.IndexByte(raw, '/'); j >= 0 {
-		raw = raw[:j]
-	}
-	tag, err := url.PathUnescape(raw)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(tag)
 }
 
 // fetchLatest 请求发行版接口并解析结果。
@@ -407,12 +411,13 @@ func (c *Client) Checksum(ctx context.Context, r *Release, asset Asset) (string,
 
 var versionPattern = regexp.MustCompile(`\d+(?:\.\d+)*`)
 
-// Version 是只保留数字段的版本号，用于比较。
+// Version 是只保留数字段的版本号，用于比较。支持 主.次.修订 与
+// 主.次.修订.序号（如 0.2.8.1），第四段用于同一天多次发布。
 type Version struct {
 	parts []int
 }
 
-// ParseVersion 从 "v0.1.0"、"0.1.0-beta" 等字符串里提取数字版本。
+// ParseVersion 从 "v0.1.0"、"0.1.0-beta"、"v0.2.8.1" 等字符串里提取数字版本。
 func ParseVersion(s string) (Version, bool) {
 	m := versionPattern.FindString(s)
 	if m == "" {
@@ -430,7 +435,7 @@ func ParseVersion(s string) (Version, bool) {
 	return Version{parts: parts}, true
 }
 
-// String 返回 a.b.c 形式的版本号。
+// String 返回 a.b.c 或 a.b.c.d 形式的版本号。
 func (v Version) String() string {
 	if len(v.parts) == 0 {
 		return ""

@@ -82,24 +82,25 @@ func TestLatestFromGitCodeAPI(t *testing.T) {
 	}
 }
 
-func TestLatestFromGitHubRedirect(t *testing.T) {
+func TestLatestFromGitHubManifest(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
-		if r.URL.Path != "/abluns/winmtr-go/releases/latest" {
+		if r.URL.Path != "/abluns/winmtr-go/releases/latest/download/latest.json" {
 			t.Errorf("请求路径 = %q", r.URL.Path)
 		}
 		if r.URL.RawQuery != "" {
 			t.Errorf("查询参数 = %q，期望为空", r.URL.RawQuery)
 		}
-		if got := r.Header.Get("Accept"); got != "text/html" {
-			t.Errorf("Accept = %q，期望 text/html", got)
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("Accept = %q，期望 application/json", got)
 		}
 		if got := r.Header.Get("Authorization"); got != "" {
 			t.Errorf("不应发送 Authorization，实际 %q", got)
 		}
-		w.Header().Set("Location", srvURL(r)+"/abluns/winmtr-go/releases/tag/v0.2.7")
-		w.WriteHeader(http.StatusFound)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"0.2.8","tag":"v0.2.8","published_at":"2026-12-25T14:26:52Z","notes":"更新说明","assets":{"windows-amd64":{"name":"winmtr-go.exe","url":"http://` + r.Host + `/abluns/winmtr-go/releases/download/v0.2.8/winmtr-go.exe","size":14771712,"sha256":"` + sha + `"}}}`))
 	}))
 	defer srv.Close()
 
@@ -108,25 +109,24 @@ func TestLatestFromGitHubRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	if hits != 1 {
-		t.Fatalf("请求次数 = %d，期望 1（不应跟随跳转）", hits)
+		t.Fatalf("请求次数 = %d，期望 1", hits)
 	}
-	if rel.TagName != "v0.2.7" {
-		t.Fatalf("tag = %q，期望 v0.2.7", rel.TagName)
+	if rel.TagName != "v0.2.8" || rel.Name != "0.2.8" {
+		t.Fatalf("tag = %q，name = %q", rel.TagName, rel.Name)
 	}
-	if len(rel.Assets) != 2 {
-		t.Fatalf("附件数 = %d，期望 2", len(rel.Assets))
+	if rel.CreatedAt.IsZero() || rel.Body != "更新说明" {
+		t.Fatalf("createdAt = %v，body = %q", rel.CreatedAt, rel.Body)
 	}
-	wantBase := srv.URL + "/abluns/winmtr-go/releases/download/v0.2.7/"
-	if rel.Assets[0].Name != "winmtr-go.exe" || rel.Assets[0].URL != wantBase+"winmtr-go.exe" {
+	if len(rel.Assets) != 1 {
+		t.Fatalf("附件数 = %d，期望 1", len(rel.Assets))
+	}
+	wantURL := srv.URL + "/abluns/winmtr-go/releases/download/v0.2.8/winmtr-go.exe"
+	if rel.Assets[0].Name != "winmtr-go.exe" || rel.Assets[0].URL != wantURL || rel.Assets[0].Size != 14771712 {
 		t.Errorf("exe 附件 = %+v", rel.Assets[0])
 	}
-	if rel.Assets[1].Name != "winmtr-go.exe.sha256" || rel.Assets[1].URL != wantBase+"winmtr-go.exe.sha256" {
-		t.Errorf("校验附件 = %+v", rel.Assets[1])
+	if got, ok := rel.Assets[0].SHA256(); !ok || got != sha {
+		t.Errorf("SHA256 = %q, %v，期望 %q", got, ok, sha)
 	}
-}
-
-func srvURL(r *http.Request) string {
-	return "http://" + r.Host
 }
 
 func TestLatestFromGitHubNoRelease(t *testing.T) {
@@ -140,27 +140,24 @@ func TestLatestFromGitHubNoRelease(t *testing.T) {
 	}
 }
 
-func TestLatestFromGitHubBadRedirect(t *testing.T) {
+func TestLatestFromGitHubBadManifest(t *testing.T) {
 	cases := []struct {
-		name     string
-		location string
-		status   int
+		name string
+		body string
 	}{
-		{"镜像首页跳转", "/#https://github.com/abluns/winmtr-go/releases/latest", http.StatusFound},
-		{"缺少 Location", "", http.StatusFound},
-		{"非跳转状态", "", http.StatusOK},
+		{"非 JSON 内容", "not json"},
+		{"缺少附件", `{"version":"0.2.8","tag":"v0.2.8","assets":{}}`},
+		{"缺少校验值", `{"version":"0.2.8","tag":"v0.2.8","assets":{"windows-amd64":{"name":"winmtr-go.exe","url":"https://example.com/winmtr-go.exe","sha256":"bad"}}}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if c.location != "" {
-					w.Header().Set("Location", c.location)
-				}
-				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(c.body))
 			}))
 			defer srv.Close()
-			if _, err := update.NewClient("").LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL); err == nil {
-				t.Fatal("非法跳转应报错")
+			_, err := update.NewClient("").LatestFromSourceBase(context.Background(), update.SourceGitHub, srv.URL)
+			if err == nil {
+				t.Fatal("无效更新清单应报错")
 			}
 		})
 	}

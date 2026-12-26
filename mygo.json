@@ -1,0 +1,7 @@
+{
+  "name": "WinMTR-Go",
+  "slug": "winmtr-go",
+  "identifier": "com.aimole.winmtr-go",
+  "version": "0.2.9",
+  "icon": "assets/icon.png"
+}

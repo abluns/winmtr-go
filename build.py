@@ -2,8 +2,8 @@
 """WinMTR-Go 一键构建。
 
 用法：
-    python build.py                # 版本号取自 internal/params/params.go 的 AppVersion
-    python build.py 0.2.8          # 指定版本号（写入 exe 与校验文件）
+    python build.py                # 版本号取自 mygo.json
+    python build.py 0.2.9          # 指定版本号（写入 exe 与校验文件）
     python build.py --fix          # 先自动 gofmt/goimports 再构建
     python build.py --skip-tests   # 跳过单元测试，赶时间时用
     python build.py --check        # 只跑到检查与测试，不产出二进制
@@ -14,7 +14,7 @@
     3 代码格式         gofmt 检查（--fix 时改写），可选 goimports
     4 静态检查         go vet，装了 staticcheck 也一并跑
     5 单元测试         go test ./...
-    6 构建与校验       生成图标资源、注入版本编译 exe，生成 SHA256 校验文件
+    6 构建与校验       生成图标资源、注入版本编译 exe，生成 SHA256 校验文件与 latest.json 更新清单
 
 只在 Windows 上构建：产物固定为 bin/winmtr-go.exe（GUI 子系统）。
 退出码：0 成功，1 失败。交互式终端才等待回车，CI 或脚本调用不会卡住。
@@ -22,6 +22,7 @@
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -31,26 +32,26 @@ import sys
 import tempfile
 import time
 import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+CONFIG = json.loads((ROOT / "mygo.json").read_text(encoding="utf-8"))
 BIN_DIR = ROOT / "bin"
-ICON_PNG = ROOT / "assets" / "icon.png"
+ICON_PNG = ROOT / CONFIG["icon"]
 SYSO = ROOT / "rsrc_windows_amd64.syso"
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
-APP_NAME = "winmtr-go"  # 产物全小写，输出到 bin/
-BINARY = APP_NAME + ".exe"
+BINARY = CONFIG["slug"] + ".exe"  # 产物全小写，输出到 bin/
 GO_MODULE = "github.com/abluns/winmtr-go"
+RELEASE_REPO = "abluns/winmtr-go"
+LATEST_MANIFEST = "latest.json"
 # 版本号注入 internal/params 的包级变量（页脚显示与校验共用这一处）
 VERSION_PKG = "github.com/abluns/winmtr-go/internal/params"
 
-# 版本号只接受 主.次.修订（可带 -后缀，如 0.2.0-rc1），与发行 tag v<版本> 对齐。
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
-APP_VERSION_RE = re.compile(r'var\s+AppVersion\s*=\s*"([^"]*)"')
-
-# 从 internal/params/params.go 读取默认版本，避免版本号散落在两个地方。
-DEFAULT_VERSION = "0.2.8"
+# 版本号接受 主.次.修订 或 主.次.修订.序号（可带 -后缀），与发行 tag v<版本> 对齐；
+# 同一天多次发布用第四段序号区分，例如 0.2.9.1。
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?(-[0-9A-Za-z.]+)?$")
 
 STEP_TOTAL = 6
 
@@ -102,7 +103,7 @@ def tool_version(command, args, strip_prefix=""):
 
 def parse_args(argv):
     """解析命令行：位置参数是版本号，其余是开关。"""
-    version = os.environ.get("WINMTR_VERSION")
+    version = os.environ.get("WINMTR_VERSION", CONFIG["version"])
     options = {"fix": False, "skip_tests": False, "check": False}
     for arg in argv:
         if arg == "--fix":
@@ -118,10 +119,8 @@ def parse_args(argv):
             fail(f"未知参数 {arg}（可用 --fix / --skip-tests / --check）")
         else:
             version = arg
-    if version is None:
-        version = read_default_version()
     if not VERSION_RE.match(version):
-        fail(f"版本号 {version!r} 不合法，应为 主.次.修订，例如 0.2.0")
+        fail(f"版本号 {version!r} 不合法，应为 主.次.修订 或 主.次.修订.序号，例如 0.2.9 / 0.2.9.1")
     return version, options
 
 
@@ -131,16 +130,6 @@ def build_env():
     for key in ("GOOS", "GOARCH", "CGO_ENABLED"):
         env.pop(key, None)
     return env
-
-
-def read_default_version():
-    """从 internal/params/params.go 的 AppVersion 取得默认版本，读不到时退回内置值。"""
-    try:
-        text = (ROOT / "internal" / "params" / "params.go").read_text(encoding="utf-8")
-    except OSError:
-        return DEFAULT_VERSION
-    match = APP_VERSION_RE.search(text)
-    return match.group(1) if match else DEFAULT_VERSION
 
 
 def go_sources():
@@ -493,12 +482,30 @@ def build(go, rsrc, version, env):
     checksum = target.with_name(target.name + ".sha256")
     checksum.write_bytes(f"{digest}  {target.name}\n".encode("utf-8"))
 
+    # 更新清单随发行版附件一起上传，客户端从 releases/latest/download/latest.json 读取。
+    tag = f"v{version}"
+    manifest = target.with_name(LATEST_MANIFEST)
+    manifest.write_bytes((json.dumps({
+        "version": version,
+        "tag": tag,
+        "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "assets": {
+            "windows-amd64": {
+                "name": target.name,
+                "url": f"https://github.com/{RELEASE_REPO}/releases/download/{tag}/{target.name}",
+                "size": target.stat().st_size,
+                "sha256": digest,
+            },
+        },
+    }, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
     size_mb = target.stat().st_size / 1024 / 1024
     info()
     info("  构建成功")
     info(f"    程序    : {target}")
     info(f"    校验    : {checksum}")
-    info(f"    版本    : {version}（internal/params.AppVersion）")
+    info(f"    清单    : {manifest}")
+    info(f"    版本    : {version}（mygo.json / -X 注入）")
     info(f"    体积    : {size_mb:.2f} MB")
     info(f"    SHA256  : {digest}")
     info()

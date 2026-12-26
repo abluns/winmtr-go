@@ -43,6 +43,17 @@ func TestParseVersionAndCompare(t *testing.T) {
 	if v010.Compare(v020) != -1 || v020.Compare(v010) != 1 || v010.Compare(v0100) != 0 {
 		t.Fatal("版本比较结果错误")
 	}
+	// 同一天多次发布追加第四段序号：0.2.8.1 > 0.2.8，且序号按数字比较。
+	v028, _ := update.ParseVersion("0.2.8")
+	v0281, _ := update.ParseVersion("v0.2.8.1")
+	v0282, _ := update.ParseVersion("0.2.8.2")
+	v02810, _ := update.ParseVersion("0.2.8.10")
+	if v0281.Compare(v028) != 1 || v028.Compare(v0281) != -1 {
+		t.Fatal("0.2.8.1 应大于 0.2.8")
+	}
+	if v0282.Compare(v0281) != 1 || v02810.Compare(v0282) != 1 {
+		t.Fatal("第四段序号应按数字比较：0.2.8.10 > 0.2.8.2 > 0.2.8.1")
+	}
 }
 
 func TestIsNewer(t *testing.T) {
@@ -53,6 +64,9 @@ func TestIsNewer(t *testing.T) {
 
 	if !update.IsNewer(rel("v0.2.0", created), "0.1.0", "", time.Time{}) {
 		t.Fatal("更高版本号应提示更新")
+	}
+	if !update.IsNewer(rel("v0.2.8.1", created), "0.2.8", "", time.Time{}) {
+		t.Fatal("第四段序号更大应提示更新")
 	}
 	if update.IsNewer(rel("v0.0.9", created), "0.1.0", "", time.Time{}) {
 		t.Fatal("更低版本号不应提示更新")

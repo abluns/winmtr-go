@@ -30,9 +30,9 @@ const (
 	MaxQueryHistory = 10
 )
 
-// AppVersion 当前版本号；发布构建经
+// AppVersion 当前版本号；发布构建由 build.py 读取 mygo.json 后经
 // -X github.com/abluns/winmtr-go/internal/params.AppVersion 注入。
-var AppVersion = "0.2.8"
+var AppVersion = "0.2.9"
 
 // 探测引擎：取值范围与默认值。选项对话框校验、配置文件回填、引擎收敛三处共用
 // 同一组边界，避免调上限时漏改一处导致「能存不能读」。
@@ -86,8 +86,8 @@ const DefaultMirror = "https://gh-proxy.com/"
 // githubHostSuffixes 是属于 GitHub 的主机后缀。
 var githubHostSuffixes = []string{"github.com", "githubusercontent.com"}
 
-// IsGitHubHost 判断主机是否属于 GitHub：发行版页与附件在 github.com，附件实际由
-// githubusercontent.com 的存储提供，api.github.com 用来查发行版。
+// IsGitHubHost 判断主机是否属于 GitHub：latest.json 与附件在 github.com，附件实际由
+// githubusercontent.com 的存储提供。
 func IsGitHubHost(host string) bool {
 	host = strings.ToLower(host)
 	for _, suffix := range githubHostSuffixes {
