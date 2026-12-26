@@ -63,24 +63,15 @@ type App struct {
 	Logo *mygoui.Bitmap // 标题栏 LOGO 位图，由 main 注入；nil 时界面退化为纯文字
 
 	// 自动更新状态。网络结果与下载进度经 win.Update 回主线程后才写这里。
-	installedRelease   string        // 最近一次成功安装的 tag（config.toml）
-	installedReleaseAt string        // 该 tag 的发布时间（RFC3339）
-	latestSource       update.Source // latestRelease 所属的来源
-	updateChecking     bool
-	updateChecked      bool
+	installedRelease   string // 最近一次成功安装的 tag（config.toml）
+	installedReleaseAt string // 该 tag 的发布时间（RFC3339）
+	uState             updateState
 	updateLastCheck    time.Time // 上次发起检查的时刻；30 秒冷却防频繁请求触发接口限流
-	updateErr          string
-	updateNoRelease    bool
-	latestRelease      *update.Release
-	updateAvailable    bool
-	updateDownloading  bool
+	updateCheckGen     int
+	updateCheckCancel  context.CancelFunc
 	updateDlgOpen      bool
 	askUpdate          bool
-	updateCancelling   bool
 	updateCancel       context.CancelFunc
-	updatePhase        string
-	updateProg         int64
-	updateTotal        int64
 
 	target string // 目标输入框绑定
 
@@ -108,10 +99,17 @@ type App struct {
 
 	// pendingToast 待弹出的提示：动作置入，下一帧 View 经原生 toast 弹出，
 	// 显隐与淡入淡出由 MyGo 托管
-	pendingToast string
-	// pendingToastID 非空时按固定 ID 弹出：同 ID 再次弹出会原位更新并重新计时，
-	// 用于冷却剩余秒数这类需要反复刷新的提示，避免叠出多条 toast
-	pendingToastID string
+	pendingToast *toastMessage
+}
+
+// toastMessage 是一条待弹 toast；ID 非空时按固定 ID 原位更新并重新计时，
+// 用于冷却剩余秒数这类需要反复刷新的提示，避免叠出多条 toast。
+type toastMessage struct {
+	id      string
+	title   string
+	desc    string
+	kind    string
+	timeout time.Duration
 }
 
 // NewApp 构造界面状态：探测引擎与配置加载。
@@ -366,20 +364,23 @@ func (a *App) notify(msg string) {
 	a.win.Update(func() { a.show(msg) })
 }
 
-// show 弹出 toast（主线程调用）：置入待弹消息，下一帧经原生 c.Toast 呈现。
+// show 弹出 toast（主线程调用）：置入待弹消息，下一帧经原生 toast 呈现。
 func (a *App) show(msg string) {
-	a.pendingToast = msg
-	a.pendingToastID = ""
+	a.pendingToast = &toastMessage{title: msg, timeout: 5 * time.Second}
 	if a.win != nil {
 		a.win.Invalidate()
 	}
 }
 
-// showToast 按固定 ID 弹出或刷新一条 toast（主线程调用）：同 ID 重复调用会
-// 原位更新文案并重新计时，不叠加多条，适合冷却剩余秒数这类反复刷新的提示。
-func (a *App) showToast(id, msg string) {
-	a.pendingToast = msg
-	a.pendingToastID = id
+// showToast 弹出带标题与说明的 toast（主线程调用）：isError 时用错误配色并
+// 延长停留时间；id 非空时同 ID 重复调用原位更新文案并重新计时，不叠加多条。
+func (a *App) showToast(id, title, desc string, isError bool) {
+	t := &toastMessage{id: id, title: title, desc: desc, timeout: 5 * time.Second}
+	if isError {
+		t.kind = "error"
+		t.timeout = 7 * time.Second
+	}
+	a.pendingToast = t
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -535,7 +536,7 @@ func (a *App) loadConfig() {
 	a.eng.SetConfig(c)
 	a.geoKey = strings.TrimSpace(kv["geo_key"])
 	a.updateSource = update.NormalizeSource(kv["update_source"])
-	a.latestSource = a.updateSource
+	a.uState.source = a.updateSource
 	a.installedRelease = strings.TrimSpace(kv["installed_release"])
 	a.installedReleaseAt = strings.TrimSpace(kv["installed_release_at"])
 	// 只读取 update_mirror；留空或非法时用默认镜像。
@@ -600,15 +601,18 @@ func updateSourceAt(i int) update.Source {
 	return sources[i]
 }
 
-// resetUpdateCheck 清空当前来源的检查结果与冷却，切换来源后页脚回到「检查更新」。
+// resetUpdateCheck 取消进行中的检查并清空当前来源的检查结果与冷却，切换来源后
+// 页脚回到「检查更新」，旧来源晚到的响应按代数丢弃。
 func (a *App) resetUpdateCheck() {
-	a.updateChecked = false
-	a.updateNoRelease = false
-	a.updateErr = ""
-	a.latestRelease = nil
-	a.latestSource = a.updateSource
-	a.updateAvailable = false
+	a.updateCheckGen++
+	if a.updateCheckCancel != nil {
+		a.updateCheckCancel()
+		a.updateCheckCancel = nil
+	}
 	a.updateLastCheck = time.Time{}
+	a.editUpdate(func(s *updateState) {
+		*s = updateState{source: a.updateSource}
+	})
 }
 
 // hostFull 主机名的完整文本（悬停提示与复制/导出的 TSV 共用同一口径）

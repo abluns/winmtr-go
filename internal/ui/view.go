@@ -15,14 +15,10 @@ import (
 func (a *App) View(c *ui.Context) {
 	c.SetTheme(theme())
 	// 待弹 toast 交给原生 toast：置入即清，显隐与淡入淡出由 MyGo 托管
-	if a.pendingToast != "" {
-		msg, id := a.pendingToast, a.pendingToastID
-		a.pendingToast, a.pendingToastID = "", ""
-		if id != "" {
-			c.AddToast(ui.Toast{ID: id, Title: msg})
-		} else {
-			c.Toast(msg)
-		}
+	if a.pendingToast != nil {
+		t := a.pendingToast
+		a.pendingToast = nil
+		c.AddToast(ui.Toast{ID: t.id, Title: t.title, Description: t.desc, Type: t.kind, Timeout: t.timeout})
 	}
 	// 根节点由 MyGo 铺主题背景色，这里不再自铺底色
 	ui.Column(c).Fill().Children(func() {
@@ -231,8 +227,9 @@ func footerSep(c *ui.Context) {
 // 否则重新检查；冷却期内点击只弹 toast 提示剩余秒数，状态文字本身不替换。
 // 用空 URL 的原生 Link 承载应用内操作。
 func (a *App) updateStatusView(c *ui.Context) {
-	link := ui.Link(c, a.updateStatusText(), "").FontSize(11).
-		TextColor(a.updateStatusColor(c.Theme()))
+	state := a.uState
+	link := ui.Link(c, updateStatusText(state), "").FontSize(11).
+		TextColor(updateStatusColor(c.Theme(), state))
 	if link.Clicked() {
 		a.onUpdateStatus()
 	}

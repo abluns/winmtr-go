@@ -62,6 +62,15 @@ func Write(path string, kv map[string]string) error {
 	return writeFile(path, b.String())
 }
 
+// UpdateInstalledRelease 记录最近一次成功安装的发行版 tag 与发布时间，保留
+// 配置里的其他键。键名与读写方式只在 config 包内维护。
+func UpdateInstalledRelease(path, tag, releasedAt string) error {
+	kv := Read(path)
+	kv["installed_release"] = tag
+	kv["installed_release_at"] = releasedAt
+	return Write(path, kv)
+}
+
 // writeFile 把配置落到 path：先写同目录临时文件再原子替换，写到一半被中断也
 // 不会留下截断的配置；目标被短暂占用时按退避重试。
 func writeFile(path, content string) error {

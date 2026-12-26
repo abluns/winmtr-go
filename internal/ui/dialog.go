@@ -22,29 +22,19 @@ func (a *App) dialogs(c *ui.Context) {
 			})
 		})
 	}
-	// 更新确认：最后一个按钮「下载并安装」为 destructive，与参考实现一致。
+	// 更新确认：确认更新会重启程序，按钮按 destructive 样式显示。
 	if a.askUpdate {
-		title := "更新软件"
-		if a.latestRelease != nil {
-			title = "更新到 " + displayVersion(a.latestRelease.TagName)
-		}
-		switch ui.AlertDialog(c, &a.askUpdate, title,
-			"将从 "+update.SourceName(a.latestSource)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。",
-			"取消", "下载并安装") {
+		state := a.uState
+		switch ui.AlertDialogWith(c, &a.askUpdate, titleOfUpdate(state.latest),
+			"将从 "+update.SourceName(state.source)+" 下载新版，校验 SHA256 通过后关闭并重启软件。\n\n更新前请保存正在编辑的内容。",
+			ui.AlertButton{Label: "取消"},
+			ui.AlertButton{Label: "下载并安装", Destructive: true}) {
 		case 1:
 			a.beginUpdateDownload()
 		}
 	}
 	// 下载进度框：进行中不允许点遮罩/Esc 静默关闭，必须走「取消下载」。
 	a.updateProgressView(c)
-}
-
-// displayVersion 把 v0.2.0 这类 tag 显示成 0.2.0。
-func displayVersion(tag string) string {
-	if v, ok := update.ParseVersion(tag); ok {
-		return v.String()
-	}
-	return tag
 }
 
 // optionsBody 选项对话框：标题 + 原生表单 + 页脚按钮
@@ -94,19 +84,16 @@ func (a *App) optionsBody(c *ui.Context) {
 // updateProgressView 下载进度弹框：被遮罩/Esc 关掉时立刻恢复，进行中只能
 // 通过「取消下载」结束。
 func (a *App) updateProgressView(c *ui.Context) {
-	title := "更新软件"
-	if a.latestRelease != nil {
-		title = "更新到 " + displayVersion(a.latestRelease.TagName)
-	}
+	state := a.uState
 	ui.Modal(c, &a.updateDlgOpen, func() {
 		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, title).FontSize(14.5).FontWeight(600).SingleLine()
-			ui.Progress(c, a.updateProgressValue())
-			ui.Text(c, a.updateProgressText()).FontSize(11).TextColor(c.Theme().TextMuted)
-			if a.updatePhase == "download" {
+			ui.Text(c, titleOfUpdate(state.latest)).FontSize(14.5).FontWeight(600).SingleLine()
+			ui.Progress(c, updateProgressValue(state))
+			ui.Text(c, updateProgressText(state)).FontSize(11).TextColor(c.Theme().TextMuted)
+			if state.phase == updatePhaseDownload {
 				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 					label := "取消下载"
-					if a.updateCancelling {
+					if state.cancelling {
 						label = "正在取消…"
 					}
 					ui.Button(c, label).OnClick(a.cancelUpdate)
@@ -114,7 +101,7 @@ func (a *App) updateProgressView(c *ui.Context) {
 			}
 		})
 	})
-	if a.updatePhase != "" {
+	if a.uState.phase != updatePhaseIdle {
 		a.updateDlgOpen = true
 	}
 }

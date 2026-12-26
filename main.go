@@ -1,8 +1,8 @@
 //go:build windows
 
 // WinMTR-Go 主程序：MyGo（github.com/egoist/mygo）native UI 纯 Go 自绘界面。
-// 渲染与窗口层无浏览器内核、无 CGo；探测引擎在 internal/engine，窗口图标见
-// icon.go，离屏界面快照见 tests/shot_test.go。
+// 渲染与窗口层无浏览器内核、无 CGo；探测引擎在 internal/engine，窗口图标嵌入见
+// assets/assets.go，离屏界面快照见 tests/shot_test.go。
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/abluns/winmtr-go/assets"
 	"github.com/abluns/winmtr-go/internal/apply"
 	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
@@ -25,7 +26,7 @@ func main() {
 	}
 
 	a := winui.NewApp()
-	a.Logo = appLogo // 标题栏 LOGO（icon.png 解码失败时为 nil，界面自动退化）
+	a.Logo = winui.DecodeLogo(assets.IconPNG) // 标题栏 LOGO（解码失败时为 nil，界面自动退化）
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     params.AppTitle,
@@ -51,7 +52,7 @@ func main() {
 		win.SetMaximizable(true)
 		// 标题栏 LOGO 与任务栏图标；exe 文件图标由 build.py 生成的临时
 		// rsrc_windows_amd64.syso 在链接期写入 PE 资源节，运行时只用嵌入的 icon.png
-		if err := win.SetIcon(iconPNG); err != nil {
+		if err := win.SetIcon(assets.IconPNG); err != nil {
 			fmt.Fprintln(os.Stderr, "设置窗口图标失败:", err)
 		}
 		a.Attach(win)

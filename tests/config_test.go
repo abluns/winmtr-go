@@ -70,6 +70,31 @@ func TestConfigMissingFile(t *testing.T) {
 	}
 }
 
+func TestUpdateInstalledReleaseKeepsOtherKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := config.Write(path, map[string]string{
+		"interval":      "1",
+		"update_source": "github",
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := config.UpdateInstalledRelease(path, "v0.3.0", "2026-12-26T10:00:00Z"); err != nil {
+		t.Fatalf("UpdateInstalledRelease: %v", err)
+	}
+	kv := config.Read(path)
+	want := map[string]string{
+		"interval":             "1",
+		"update_source":        "github",
+		"installed_release":    "v0.3.0",
+		"installed_release_at": "2026-12-26T10:00:00Z",
+	}
+	for k, v := range want {
+		if kv[k] != v {
+			t.Errorf("key %q = %q, want %q", k, kv[k], v)
+		}
+	}
+}
+
 // TestConfigWriteLeavesNoTempFile 写入走临时文件原子替换，成功后目录里只剩配置本身。
 func TestConfigWriteLeavesNoTempFile(t *testing.T) {
 	dir := t.TempDir()

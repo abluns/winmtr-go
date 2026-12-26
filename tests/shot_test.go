@@ -17,6 +17,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/abluns/winmtr-go/assets"
 	"github.com/abluns/winmtr-go/internal/params"
 	winui "github.com/abluns/winmtr-go/internal/ui"
 )
@@ -32,13 +33,8 @@ func TestShot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	png, err := os.ReadFile(filepath.Join("..", "assets", "icon.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	a := winui.NewApp()
-	a.Logo = winui.DecodeLogo(png)
+	a.Logo = winui.DecodeLogo(assets.IconPNG)
 	a.Refresh() // 取默认配置，否则页脚的间隔/包大小会显示为 0
 
 	renderShot(t, a, filepath.Join(dir, "mygo-empty.png"))
