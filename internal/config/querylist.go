@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// QueryListPath 查询历史文件路径：%AppData%\winmtr-go\querylist.txt
+// QueryListPath 查询历史文件路径：%AppData%\com.aimole.winmtr-go\querylist.txt
 // （与 config.toml 同目录）。
 func QueryListPath() (string, error) {
 	dir, err := Dir()

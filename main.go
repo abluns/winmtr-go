@@ -33,8 +33,6 @@ func main() {
 		winapi.MessageBox(params.AppTitle, err.Error(), true)
 		return
 	}
-	// 0.2.9 及之前版本把配置放在 %AppData%\winmtr-go，先并到新目录再读配置。
-	migrateNote := config.MigrateLegacy()
 	redirectPaths()
 	if !mygo.App.RequestSingleInstanceLock() {
 		return // 已有实例在运行：本进程退出，由 OnSecondInstance 唤起原窗口
@@ -42,9 +40,6 @@ func main() {
 	version := mygo.App.Version()
 	logger, closeLog := config.OpenLog(version)
 	defer closeLog()
-	if migrateNote != "" && logger != nil {
-		logger.Printf("%s", migrateNote)
-	}
 
 	a := winui.NewApp(logger, version)
 	a.Logo = winui.DecodeLogo(assets.IconPNG) // 标题栏 LOGO（解码失败时为 nil，界面自动退化）

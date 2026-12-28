@@ -56,7 +56,7 @@ winmtr-go.exe 223.5.5.5
 
 ```sh
 python build.py                # 完整检查并构建，版本号取自 mygo.json
-python build.py 0.3.0          # 指定版本号
+python build.py 0.3.1          # 指定版本号
 python build.py --fix          # 构建前整理 gofmt / goimports
 python build.py --skip-tests   # 跳过单元测试
 python build.py --skip-check   # 跳过格式、静态检查与单元测试
@@ -66,7 +66,7 @@ python build.py --check        # 只跑检查与测试
 构建脚本依次执行环境检查、依赖校验、代码格式检查、静态检查、单元测试、图标资源生成与编译，自动生成校验文件与更新清单；旧程序还在运行会在第一步就结束它。仅支持在 Windows 上构建，手工编译可用：
 
 ```sh
-go build -trimpath -tags=mygo_nowebview -ldflags "-s -w -H=windowsgui -X github.com/egoist/mygo.packageName=WinMTR-Go -X github.com/egoist/mygo.packageVersion=0.3.0 -X github.com/egoist/mygo.packageIdentifier=com.aimole.winmtr-go -X github.com/egoist/mygo.production=1" -o bin/winmtr-go.exe .
+go build -trimpath -tags=mygo_nowebview -ldflags "-s -w -H=windowsgui -X github.com/egoist/mygo.packageName=WinMTR-Go -X github.com/egoist/mygo.packageVersion=0.3.1 -X github.com/egoist/mygo.packageIdentifier=com.aimole.winmtr-go -X github.com/egoist/mygo.production=1" -o bin/winmtr-go.exe .
 ```
 
 `-H=windowsgui` 将二进制设为 GUI 子系统，双击启动不弹控制台；`-s -w` 去除符号表与 DWARF 调试信息以减小体积；`-trimpath` 去除本地绝对路径。
@@ -77,7 +77,7 @@ go build -trimpath -tags=mygo_nowebview -ldflags "-s -w -H=windowsgui -X github.
 - `winmtr-go.exe.sha256`
 - `latest.json`（更新清单，发布 Release 时需与 exe、sha256 一并上传为附件）
 
-版本号规则为 `大版本.小版本.修订`，发行 tag 为 `v<版本号>`，例如 `0.3.0` 对应 `v0.3.0`；同一天多次发布时追加第四段序号，例如 `0.3.0.1`，更新检查按数字逐段比较，第四段更大会正常提示更新。
+版本号规则为 `大版本.小版本.修订`，发行 tag 为 `v<版本号>`，例如 `0.3.1` 对应 `v0.3.1`；同一天多次发布时追加第四段序号，例如 `0.3.1.1`，更新检查按数字逐段比较，第四段更大会正常提示更新。
 
 exe 文件图标在构建时由 `build.py` 从 `assets/icon.png` 生成多尺寸 ICO，再用 rsrc 生成临时的 `rsrc_windows_amd64.syso` 链接进 PE 资源节，构建结束（无论成功或失败）都会删除根目录的临时 syso；运行时窗口/任务栏图标与标题栏 LOGO 同样使用 `assets/icon.png`，由 `assets/assets.go` 嵌入。直接 `go build` 不会带 exe 图标，需要图标时请改用 `build.py`。
 

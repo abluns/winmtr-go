@@ -1,4 +1,4 @@
-// 配置持久化：%AppData%\winmtr-go\config.toml（TOML）。
+// 配置持久化：%AppData%\com.aimole.winmtr-go\config.toml（TOML）。
 // 键名只在 config 包内维护，界面与更新辅助进程都通过 LoadSettings /
 // SaveSettings / UpdateSettings 读写；未知键原样保留，配置文件解析失败时不覆盖。
 package config
@@ -27,9 +27,6 @@ const (
 const (
 	// DirName 是 AppData 下的配置目录名，用反向域名避免歧义与冲突。
 	DirName = "com.aimole.winmtr-go"
-	// legacyDirName 是 0.2.9 及之前版本使用的目录名；首次启动把其中的
-	// 配置迁移到 DirName，迁完不再回头。
-	legacyDirName = "winmtr-go"
 )
 
 // Dir 返回用户数据目录：%AppData%\com.aimole.winmtr-go。
@@ -50,51 +47,7 @@ func CacheDir() (string, error) {
 	return filepath.Join(base, DirName), nil
 }
 
-// MigrateLegacy 把旧目录 %AppData%\winmtr-go 的配置并到新目录：
-// 旧目录还在而新目录不存在时整目录改名；两者都在时只补迁新目录缺少的
-// 文件，绝不覆盖已有配置。返回做了迁移的说明，未迁移返回空串；失败只
-// 上报，不阻止启动（老配置仍在原处，程序按默认值运行）。
-func MigrateLegacy() string {
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	old := filepath.Join(base, legacyDirName)
-	if _, err := os.Stat(old); err != nil {
-		return "" // 旧目录不存在：新装用户，无事可做
-	}
-	dir, err := Dir()
-	if err != nil {
-		return ""
-	}
-	if _, err := os.Stat(dir); err != nil {
-		if err := os.Rename(old, dir); err == nil {
-			return "已把配置从 " + old + " 迁移到 " + dir
-		}
-		// 整目录改名失败（如被占用）退回逐文件补迁
-	}
-	_ = os.MkdirAll(dir, 0o755)
-	moved := []string{}
-	for _, name := range []string{"config.toml", "querylist.txt", "winmtr-go.log"} {
-		src := filepath.Join(old, name)
-		dst := filepath.Join(dir, name)
-		if _, err := os.Stat(src); err != nil {
-			continue
-		}
-		if _, err := os.Stat(dst); err == nil {
-			continue // 新目录已有同名文件，保留新的
-		}
-		if err := os.Rename(src, dst); err == nil {
-			moved = append(moved, name)
-		}
-	}
-	if len(moved) == 0 {
-		return ""
-	}
-	return "已从旧目录补迁配置：" + strings.Join(moved, "、")
-}
-
-// Path 配置文件路径：%AppData%\winmtr-go\config.toml
+// Path 配置文件路径：%AppData%\com.aimole.winmtr-go\config.toml
 // （os.UserConfigDir 在 Windows 下返回 %AppData%，即 Roaming）。
 func Path() (string, error) {
 	dir, err := Dir()
